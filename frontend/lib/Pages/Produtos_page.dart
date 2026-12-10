@@ -83,7 +83,7 @@ class _ProdutosPageState extends State<ProdutosPage> {
       final novos = await produtoService.fetchProdutos(
         grupo: widget.idCategoria,
         page: _currentPage,
-        limit: 10,
+        limit: 15,
       );
 
       if (mounted) {
@@ -93,7 +93,7 @@ class _ProdutosPageState extends State<ProdutosPage> {
           } else {
             _produtos = novos;
           }
-          _hasMore = novos.length >= 10;
+          _hasMore = novos.length >= 15;
           _isLoading = false;
           _isLoadingMore = false;
         });

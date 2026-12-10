@@ -46,9 +46,10 @@ class ProdutosService {
   Future<List<Produtos>> fetchProdutos(
       {int? grupo,
       int page = 1,
-      int limit = 10,
+      int limit = 15,
       String? busca,
-      String? filtroEstoque}) async {
+      String? filtroEstoque,
+      CancelToken? cancelToken}) async {
     try {
       final dio = await _buildDio();
 
@@ -72,8 +73,11 @@ class ProdutosService {
         queryParams['filtro_estoque'] = filtroEstoque.trim();
       }
 
-      final response =
-          await dio.get('/v1/produtos', queryParameters: queryParams);
+      final response = await dio.get(
+        '/v1/produtos',
+        queryParameters: queryParams,
+        cancelToken: cancelToken,
+      );
 
       final payload = _extractData(response.data);
       if (payload is List) {
@@ -85,6 +89,7 @@ class ProdutosService {
       }
       return [];
     } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
       throw Exception(_formatarErro(e));
     } catch (e) {
       throw Exception('Erro ao buscar produtos: $e');

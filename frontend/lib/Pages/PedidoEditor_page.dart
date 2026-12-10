@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -329,13 +330,14 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
     final scrollCtrl = ScrollController();
     Timer? debounce;
 
-    const int pageSize = 30;
+    const int pageSize = 15;
     List<Map<String, dynamic>> listaAtual = [];
     int currentPage = 1;
     bool isLoading = true;
     bool isLoadingMore = false;
     bool hasMore = true;
     int searchToken = 0;
+    CancelToken? activeCancelToken;
     bool initialized = false;
 
     List<Map<String, dynamic>> filtrarLocal(String q) {
@@ -395,6 +397,8 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
         currentPage++;
       } else {
         searchToken++;
+        activeCancelToken?.cancel();
+        activeCancelToken = CancelToken();
         currentPage = 1;
         hasMore = true;
         setDialogState(() {
@@ -404,11 +408,13 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
       }
 
       final token = searchToken;
+      final reqCancelToken = activeCancelToken;
       try {
         final prods = await produtosService.fetchProdutos(
           busca: termo.isNotEmpty ? termo : null,
           page: currentPage,
           limit: pageSize,
+          cancelToken: reqCancelToken,
         );
         final mapped = prods.map(produtoToMap).toList();
         if (!isDialogMounted() || token != searchToken) return;
@@ -424,6 +430,18 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
             listaAtual = mapped;
           }
           hasMore = mapped.length >= pageSize;
+          isLoading = false;
+          isLoadingMore = false;
+        });
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) return;
+        if (!isDialogMounted() || token != searchToken) return;
+        if (isLoadMore && currentPage > 1) currentPage--;
+        setDialogState(() {
+          if (!isLoadMore) {
+            listaAtual = filtrarLocal(termo);
+          }
+          hasMore = false;
           isLoading = false;
           isLoadingMore = false;
         });
@@ -598,6 +616,7 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
     );
 
     debounce?.cancel();
+    activeCancelToken?.cancel();
     searchCtrl.dispose();
     scrollCtrl.dispose();
 

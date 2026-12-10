@@ -456,7 +456,7 @@ class _RelatoriosVendasPageState extends State<RelatoriosVendasPage> {
                             setModalState(() => buscando = true);
                             try {
                               final lista = await ProdutosService()
-                                  .fetchProdutos(busca: txtBusca.text.trim(), limit: 30);
+                                  .fetchProdutos(busca: txtBusca.text.trim(), limit: 15);
                               setModalState(() {
                                 produtosEncontrados = lista;
                                 buscando = false;
@@ -473,7 +473,7 @@ class _RelatoriosVendasPageState extends State<RelatoriosVendasPage> {
                         setModalState(() => buscando = true);
                         try {
                           final lista = await ProdutosService()
-                              .fetchProdutos(busca: v.trim(), limit: 30);
+                              .fetchProdutos(busca: v.trim(), limit: 15);
                           setModalState(() {
                             produtosEncontrados = lista;
                             buscando = false;

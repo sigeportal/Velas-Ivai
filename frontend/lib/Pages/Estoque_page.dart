@@ -1,6 +1,7 @@
 import 'package:pdv_portal/Components/ProdutoFormDialog.dart';
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:pdv_portal/Constants.dart';
@@ -28,7 +29,7 @@ class _EstoquePageState extends State<EstoquePage> {
       NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   final ProdutosService _produtosService = ProdutosService();
 
-  static const int _pageSize = 30;
+  static const int _pageSize = 15;
   final ScrollController _scrollController = ScrollController();
 
   bool _carregando = false;
@@ -38,6 +39,7 @@ class _EstoquePageState extends State<EstoquePage> {
   List<EstoqueItem> _itens = <EstoqueItem>[];
   String _filtroEstoque = 'todos';
   Timer? _buscaDebounce;
+  CancelToken? _cancelToken;
   int _searchToken = 0;
 
   Color _getPrimaryColor() {
@@ -59,6 +61,7 @@ class _EstoquePageState extends State<EstoquePage> {
   @override
   void dispose() {
     _buscaDebounce?.cancel();
+    _cancelToken?.cancel();
     _buscaController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -81,6 +84,8 @@ class _EstoquePageState extends State<EstoquePage> {
       _currentPage++;
     } else {
       _searchToken++;
+      _cancelToken?.cancel();
+      _cancelToken = CancelToken();
       _currentPage = 1;
       _temMais = true;
       if (mounted) {
@@ -92,6 +97,7 @@ class _EstoquePageState extends State<EstoquePage> {
     }
 
     final currentToken = _searchToken;
+    final requestCancelToken = _cancelToken;
     try {
       final busca = _buscaController.text.trim();
 
@@ -100,6 +106,7 @@ class _EstoquePageState extends State<EstoquePage> {
         page: _currentPage,
         limit: _pageSize,
         filtroEstoque: _filtroEstoque,
+        cancelToken: requestCancelToken,
       );
 
       final novos = prods.map((p) {
@@ -131,6 +138,11 @@ class _EstoquePageState extends State<EstoquePage> {
       if (!isLoadMore && _scrollController.hasClients) {
         _scrollController.jumpTo(0);
       }
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return;
+      if (!mounted || currentToken != _searchToken) return;
+      if (isLoadMore && _currentPage > 1) _currentPage--;
+      _erro(e.message ?? e.toString());
     } catch (e) {
       if (!mounted || currentToken != _searchToken) return;
       if (isLoadMore && _currentPage > 1) _currentPage--;

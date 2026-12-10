@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:pdv_portal/Constants.dart';
 import 'package:pdv_portal/Controller/Config.Controller.dart';
 import 'package:pdv_portal/Models/produtos_model.dart';
@@ -24,6 +25,7 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
   final NumberFormat f = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
 
   Timer? _buscaDebounce;
+  CancelToken? _cancelToken;
   int _searchToken =
       0; // Ajuda a cancelar buscas antigas se o user digitar rápido
 
@@ -42,7 +44,7 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
     return value != null ? Color(value) : Constants.primaryColor;
   }
 
-  static const int _pageSize = 30;
+  static const int _pageSize = 15;
 
   @override
   void initState() {
@@ -65,6 +67,7 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
     _buscaFocusNode.dispose();
     _scrollController.dispose();
     _buscaDebounce?.cancel();
+    _cancelToken?.cancel();
     super.dispose();
   }
 
@@ -76,12 +79,15 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
       _currentPage++;
     } else {
       _searchToken++;
+      _cancelToken?.cancel();
+      _cancelToken = CancelToken();
       _currentPage = 1;
       _hasMore = true;
       if (mounted) setState(() => _isLoading = true);
     }
 
     final currentToken = _searchToken;
+    final requestCancelToken = _cancelToken;
     final termo = _buscaController.text.trim();
 
     try {
@@ -89,6 +95,7 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
         page: _currentPage,
         limit: _pageSize,
         busca: termo.isNotEmpty ? termo : null,
+        cancelToken: requestCancelToken,
       );
 
       if (currentToken == _searchToken && mounted) {
@@ -111,6 +118,17 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
         if (!isLoadMore && _scrollController.hasClients) {
           _scrollController.jumpTo(0);
         }
+      }
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel) return;
+      if (currentToken == _searchToken && mounted) {
+        if (isLoadMore && _currentPage > 1) _currentPage--;
+        setState(() {
+          if (!isLoadMore) _produtos = [];
+          _isLoading = false;
+          _isLoadingMore = false;
+        });
+        _mostrarErroConexao();
       }
     } catch (error) {
       if (currentToken == _searchToken && mounted) {
