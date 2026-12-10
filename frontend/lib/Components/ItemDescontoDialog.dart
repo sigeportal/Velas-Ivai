@@ -1,0 +1,432 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+/// Diálogo modal para inserção e ajuste de item com quantidade e descontos (% ou R$),
+/// baseado no layout de descontos-itens.jpeg do Ganço Vendas Mobile.
+class ItemDescontoDialog extends StatefulWidget {
+  final Map<String, dynamic> produto;
+  final Color primaryColor;
+  final Map<String, dynamic>? itemExistente;
+
+  const ItemDescontoDialog({
+    Key? key,
+    required this.produto,
+    required this.primaryColor,
+    this.itemExistente,
+  }) : super(key: key);
+
+  static Future<Map<String, dynamic>?> exibir(
+    BuildContext context, {
+    required Map<String, dynamic> produto,
+    required Color primaryColor,
+    Map<String, dynamic>? itemExistente,
+  }) {
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => ItemDescontoDialog(
+        produto: produto,
+        primaryColor: primaryColor,
+        itemExistente: itemExistente,
+      ),
+    );
+  }
+
+  @override
+  State<ItemDescontoDialog> createState() => _ItemDescontoDialogState();
+}
+
+class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
+  final NumberFormat _money = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$ ');
+  late final TextEditingController _qtdController;
+  late final TextEditingController _percDescontoController;
+  late final TextEditingController _valDescontoController;
+  late final TextEditingController _precoUnitarioController;
+
+  double _quantidade = 1.0;
+  double _precoUnitario = 0.0;
+  double _percDesconto = 0.0;
+  double _valDesconto = 0.0;
+  double _total = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.produto;
+    final item = widget.itemExistente;
+
+    _precoUnitario = double.tryParse((item?['valor'] ?? p['valor'] ?? p['valorv'] ?? 0.0).toString()) ?? 0.0;
+    _quantidade = double.tryParse((item?['quantidade'] ?? 1.0).toString()) ?? 1.0;
+    _valDesconto = double.tryParse((item?['desconto'] ?? 0.0).toString()) ?? 0.0;
+
+    if (_precoUnitario > 0 && _valDesconto > 0) {
+      _percDesconto = (_valDesconto / (_precoUnitario * _quantidade)) * 100;
+    }
+
+    _qtdController = TextEditingController(text: _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2));
+    _precoUnitarioController = TextEditingController(text: _precoUnitario.toStringAsFixed(2).replaceAll('.', ','));
+    _percDescontoController = TextEditingController(text: _percDesconto.toStringAsFixed(2).replaceAll('.', ','));
+    _valDescontoController = TextEditingController(text: _valDesconto.toStringAsFixed(2).replaceAll('.', ','));
+
+    _recalcularTotal();
+  }
+
+  @override
+  void dispose() {
+    _qtdController.dispose();
+    _precoUnitarioController.dispose();
+    _percDescontoController.dispose();
+    _valDescontoController.dispose();
+    super.dispose();
+  }
+
+  double _parseDecimal(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return 0.0;
+    if (clean.contains(',')) {
+      final normalized = clean.replaceAll('.', '').replaceAll(',', '.');
+      return double.tryParse(normalized) ?? 0.0;
+    }
+    return double.tryParse(clean) ?? 0.0;
+  }
+
+  void _recalcularTotal() {
+    final subtotal = _precoUnitario * _quantidade;
+    _total = subtotal - _valDesconto;
+    if (_total < 0) _total = 0.0;
+    setState(() {});
+  }
+
+  void _alterarQuantidade(double delta) {
+    setState(() {
+      _quantidade += delta;
+      if (_quantidade < 1) _quantidade = 1;
+      _qtdController.text = _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2);
+      // Ajusta o valor do desconto proporcional se houver percentual
+      if (_percDesconto > 0) {
+        _valDesconto = (_precoUnitario * _quantidade) * (_percDesconto / 100);
+        _valDescontoController.text = _valDesconto.toStringAsFixed(2).replaceAll('.', ',');
+      }
+      _recalcularTotal();
+    });
+  }
+
+  void _onPercDescontoChanged(String valStr) {
+    _percDesconto = _parseDecimal(valStr);
+    final subtotal = _precoUnitario * _quantidade;
+    _valDesconto = subtotal * (_percDesconto / 100);
+    _valDescontoController.text = _valDesconto.toStringAsFixed(2).replaceAll('.', ',');
+    _recalcularTotal();
+  }
+
+  void _onValDescontoChanged(String valStr) {
+    _valDesconto = _parseDecimal(valStr);
+    final subtotal = _precoUnitario * _quantidade;
+    if (subtotal > 0) {
+      _percDesconto = (_valDesconto / subtotal) * 100;
+      _percDescontoController.text = _percDesconto.toStringAsFixed(2).replaceAll('.', ',');
+    }
+    _recalcularTotal();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.produto;
+    final nome = (p['nome'] ?? p['PRO_NOME'] ?? '').toString().toUpperCase();
+    final codigo = p['codigo'] ?? p['PRO_CODIGO'] ?? 0;
+    final embalagem = (p['embalagem'] ?? p['pro_embalagem'] ?? 'UN').toString().toUpperCase();
+    final estoque = double.tryParse((p['quantidade'] ?? p['PRO_QUANTIDADE'] ?? 0.0).toString()) ?? 0.0;
+    final grupo = (p['g1_nome'] ?? p['grupo_nome'] ?? p['categoria_nome'] ?? 'GERAL').toString().toUpperCase();
+    final referencia = (p['referencia'] ?? p['pro_referencia'] ?? '').toString();
+
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      contentPadding: EdgeInsets.zero,
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header corporativo personalizado
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                decoration: BoxDecoration(
+                  color: widget.primaryColor.withValues(alpha: 0.10),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: widget.primaryColor,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$nome ($embalagem)',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Código #$codigo ${grupo.isNotEmpty ? "• $grupo" : ""}',
+                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (referencia.isNotEmpty) ...[
+                      Text(
+                        'REFERÊNCIA: $referencia',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+
+                    // Quantidade e Estoque
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'QUANTIDADE',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  IconButton(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: Colors.white,
+                                      elevation: 1,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    icon: Icon(Icons.remove, color: widget.primaryColor, size: 20),
+                                    onPressed: () => _alterarQuantidade(-1),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    width: 64,
+                                    height: 40,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      border: Border.all(color: Colors.grey.shade300),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2),
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: widget.primaryColor,
+                                      elevation: 1,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    icon: const Icon(Icons.add, color: Colors.white, size: 20),
+                                    onPressed: () => _alterarQuantidade(1),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                'ESTOQUE FÍSICO',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                estoque.toStringAsFixed(estoque % 1 == 0 ? 0 : 2),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: estoque > 0 ? const Color(0xFF0F172A) : Colors.red,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Valor Unitário
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Preço Unitário Tabela',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+                        ),
+                        Text(
+                          _money.format(_precoUnitario),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Descontos: % e R$
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('% Desconto', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade700)),
+                              const SizedBox(height: 6),
+                              TextFormField(
+                                controller: _percDescontoController,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: _onPercDescontoChanged,
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  suffixText: '%',
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Desconto (R\$)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade700)),
+                              const SizedBox(height: 6),
+                              TextFormField(
+                                controller: _valDescontoController,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: _onValDescontoChanged,
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  prefixText: 'R\$ ',
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Total do Item
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: widget.primaryColor.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: widget.primaryColor.withValues(alpha: 0.2)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'SUBTOTAL DO ITEM',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                          ),
+                          Text(
+                            _money.format(_total),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 20,
+                              color: widget.primaryColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Botões de Ação
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () => Navigator.pop(context, null),
+                            child: const Text('Cancelar', style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: widget.primaryColor,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(context, {
+                                'produto': codigo,
+                                'codigo': codigo,
+                                'nome': nome,
+                                'embalagem': embalagem,
+                                'quantidade': _quantidade,
+                                'valor': _precoUnitario,
+                                'desconto': _valDesconto,
+                                'total': _total,
+                              });
+                            },
+                            icon: const Icon(Icons.check_rounded, size: 18),
+                            label: const Text('Confirmar Item', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

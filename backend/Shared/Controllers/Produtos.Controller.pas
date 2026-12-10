@@ -1,0 +1,1033 @@
+unit Produtos.Controller;
+
+interface
+
+uses
+  Horse,
+  Horse.Commons,
+  Horse.GBSwagger,
+  Classes,
+  SysUtils,
+  System.Json,
+  DB,
+  UnitConnection.Model.Interfaces,
+  DataSet.Serialize, 
+  UnitNiveis.Model, 
+  System.Generics.Collections;
+
+type
+  TProdutosController = class
+  public
+    class procedure Registrar;
+    class procedure Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetProdutoPorCodigo(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetCategorias(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetFotoProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure PostFotoProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetFotoCategoria(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetGradesProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetGradeProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class function BuscaNiveisProduto(CodPro: integer): TJsonArray; static;
+    class procedure GetNiveisProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc); static;
+    class procedure Post(Req: THorseRequest; Res: THorseResponse); static;
+    class procedure Put(Req: THorseRequest; Res: THorseResponse); static;
+    class procedure SalvarCadastroRapido(Req: THorseRequest; Res: THorseResponse); static;
+  end;
+
+implementation
+
+uses 
+  UnitFuncoesComuns,
+  UnitFunctions, 
+  UnitTabela.Helpers,
+  UnitDatabase,
+  UnitProdutos.Model, UnitGrades.Model, UnitConstants;
+
+class procedure TProdutosController.Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query    : iQuery;
+  Categoria: integer;
+  Busca: string;
+  aJson    : TJSONArray;
+  oJson    : TJSONObject;
+  grupo: Integer;
+  Grades: TGrades;
+  Produto: TProdutos;
+  Filtros: TStringList;
+  ParamName, ParamValue, QueryParams: string;
+  i: Integer;
+  Limite: Integer;
+  Pagina: Integer;
+  Pular: Integer;
+  WhereClause: string;
+begin
+  Grades := TGrades.Create(TDatabase.Connection);
+  try
+    Grades.CriaTabela;
+  finally
+    Grades.DisposeOf;
+  end;
+  Filtros := TStringList.Create;
+  try
+    Limite := 10;
+    Pagina := 1;
+    
+    if Req.Query.ContainsKey('limit') then
+      Limite := Req.Query.Items['limit'].ToInteger();
+    if Req.Query.ContainsKey('page') then
+      Pagina := Req.Query.Items['page'].ToInteger();
+    
+    if Pagina < 1 then
+      Pagina := 1;
+    Pular := (Pagina - 1) * Limite;
+    
+    Query := TDatabase.Query;
+    aJson := TJSONArray.Create;
+    Query.Clear;
+    Busca := Trim(Req.Query.Items['busca']);
+
+    if Limite > 0 then
+      Query.Add(Format('SELECT FIRST %d SKIP %d PRO_CODIGO, PRO_NOME, GRU_G1, G1_NOME,', [Limite, Pular]))
+    else
+      Query.Add('SELECT PRO_CODIGO, PRO_NOME, GRU_G1, G1_NOME,');
+    Query.Add('(SELECT FIRST 1 GRA_CODIGO FROM GRADES WHERE GRA_PRO = PRO_CODIGO) GRA_CODIGO,');
+    Query.Add('(SELECT COALESCE(SUM(VE_QUANTIDADE), 0) FROM VEN_EST WHERE VE_PRO = PRO_CODIGO) QTD_VENDIDA');
+    if Busca <> '' then
+    begin
+      Query.Add(', (SELECT FIRST 1 G.GRA_CODIGO FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_CODIGO_MATCH');
+      Query.Add(', (SELECT FIRST 1 G.GRA_CODBARRA FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_CODBARRA_MATCH');
+      Query.Add(', (SELECT FIRST 1 T.TAM_SIGLA FROM GRADES G LEFT JOIN TAMANHOS T ON T.TAM_CODIGO = G.GRA_TAM WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_TAM_SIGLA_MATCH');
+      Query.Add(', (SELECT FIRST 1 G.GRA_VALOR FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_VALOR_MATCH');
+    end;
+    Query.Add('FROM PRODUTOS LEFT JOIN GRUPOS ON PRO_GRU = GRU_CODIGO LEFT JOIN GRUPO_1 ON G1_CODIGO = GRU_G1');
+    
+    WhereClause := '';
+    if Busca <> '' then
+    begin
+      if StrToIntDef(Busca, 0) > 0 then
+        WhereClause := ' WHERE (PRO_CODIGO = ' + Busca + 
+                       ' OR UPPER(PRO_NOME) LIKE ' + QuotedStr('%' + UpperCase(Busca) + '%') + 
+                       ' OR PRO_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + 
+                       ' OR EXISTS (SELECT 1 FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + '))'
+      else
+        WhereClause := ' WHERE (UPPER(PRO_NOME) LIKE ' + QuotedStr('%' + UpperCase(Busca) + '%') + 
+                       ' OR PRO_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + 
+                       ' OR EXISTS (SELECT 1 FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + '))';
+    end;
+    
+    if Req.Query.ContainsKey('categoria') then
+    begin
+      Categoria := Req.Query.Items['categoria'].ToInteger();
+      if Categoria > 0 then
+      begin
+        if WhereClause = '' then
+          WhereClause := ' WHERE PRO_GRU = ' + Categoria.ToString
+        else
+          WhereClause := WhereClause + ' AND PRO_GRU = ' + Categoria.ToString;
+      end;
+    end;
+
+    Query.Add(WhereClause);
+    Query.Add('ORDER BY PRO_NOME');
+    Query.Open;
+
+    if not Query.DataSet.IsEmpty then
+    begin
+      Query.DataSet.First;
+      while not Query.DataSet.Eof do
+      begin
+        Produto := TProdutos.Create(TDatabase.Connection);
+        try
+          Produto.BuscaDadosTabela(Query.DataSet.FieldByName('PRO_CODIGO').AsInteger);
+          oJson := Produto.ToJsonObject;
+          oJson.AddPair('valor', TJSONNumber.Create(Produto.Valorv));
+          oJson.AddPair('categoria', TJSONNumber.Create(Query.DataSet.FieldByName('GRU_G1').AsInteger));
+          oJson.AddPair('grade', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_CODIGO').AsInteger));
+          oJson.AddPair('grupo', TJSONNumber.Create(Query.DataSet.FieldByName('GRU_G1').AsInteger));
+          oJson.AddPair('g1_nome', Query.DataSet.FieldByName('G1_NOME').AsString);
+          oJson.AddPair('qtd_vendida', TJSONNumber.Create(Query.DataSet.FieldByName('QTD_VENDIDA').AsFloat));
+          if oJson.GetValue('pro_cfop') = nil then oJson.AddPair('pro_cfop', Produto.Cfop);
+          if oJson.GetValue('PRO_COD_FISCAL') = nil then oJson.AddPair('PRO_COD_FISCAL', TJSONNumber.Create(Produto.Pro_cod_fiscal));
+          if oJson.GetValue('PRO_FISCAL_GERAR') = nil then oJson.AddPair('PRO_FISCAL_GERAR', Produto.Pro_fiscal_gerar);
+          if oJson.GetValue('PRO_EMITIR_NEGATIVO') = nil then oJson.AddPair('PRO_EMITIR_NEGATIVO', Produto.Pro_emitir_negativo);
+          if oJson.GetValue('PRO_CFOP') = nil then oJson.AddPair('PRO_CFOP', Produto.Cfop);
+
+          if (Query.DataSet.FindField('GRA_CODIGO_MATCH') <> nil) and (not Query.DataSet.FieldByName('GRA_CODIGO_MATCH').IsNull) then
+          begin
+            oJson.AddPair('gra_codigo_match', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_CODIGO_MATCH').AsInteger));
+            oJson.AddPair('gra_codbarra_match', Query.DataSet.FieldByName('GRA_CODBARRA_MATCH').AsString);
+            oJson.AddPair('gra_tam_sigla_match', Query.DataSet.FieldByName('GRA_TAM_SIGLA_MATCH').AsString);
+            oJson.AddPair('gra_valor_match', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR_MATCH').AsFloat));
+          end;
+
+          aJson.AddElement(oJson);
+        finally
+          Produto.DisposeOf;
+        end;
+        Query.DataSet.Next;
+      end;
+      Res.Send<TJSONArray>(aJson);
+    end
+    else
+      Res.Send<TJSONArray>(aJson);
+  finally
+    Filtros.Free;
+  end;
+end;
+
+class procedure TProdutosController.GetCategorias(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query: iQuery;
+  aJson: TJSONArray;
+  oJson: TJSONObject;
+begin
+  Query := TDatabase.Query;
+  Query.Clear;
+  Query.Add('SELECT G1_CODIGO, G1_NOME FROM GRUPO_1 ORDER BY G1_NOME');
+  Query.Open;
+  aJson := TJSONArray.Create;
+  Query.DataSet.First;
+  while not Query.DataSet.Eof do
+  begin
+    oJson := TJSONObject.Create;
+    oJson.AddPair('codigo', TJSONNumber.Create(Query.DataSet.FieldByName('G1_CODIGO').AsInteger));
+    oJson.AddPair('nome', Query.DataSet.FieldByName('G1_NOME').AsString);
+    aJson.AddElement(oJson);
+    Query.DataSet.Next;
+  end;
+  Res.Send<TJSONArray>(aJson);
+end;
+
+class procedure TProdutosController.GetFotoCategoria(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query: iQuery;
+  Codigo: Integer;
+  Stream: TMemoryStream;
+begin
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  Query := TDatabase.Query;
+  Query.Clear;
+  Query.Add('SELECT G1_FOTO FROM GRUPO_1 WHERE G1_CODIGO = :CODIGO');
+  Query.AddParam('CODIGO', Codigo);
+  Query.Open;
+  if not Query.DataSet.IsEmpty then
+  begin
+    Stream := TMemoryStream.Create;
+    try
+      TBlobField(Query.DataSet.FieldByName('G1_FOTO')).SaveToStream(Stream);
+      Stream.Position := 0;
+      Res.Send<TStream>(Stream).ContentType('image/jpeg');
+    except
+      Stream.Free;
+      Res.Status(THTTPStatus.NotFound);
+    end;
+  end
+  else
+    Res.Status(THTTPStatus.NotFound);
+end;
+
+class procedure TProdutosController.GetFotoProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query: iQuery;
+  Codigo: Integer;
+  Stream: TMemoryStream;
+begin
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  Query := TDatabase.Query;
+  Query.Clear;
+  Query.Add('SELECT PRO_FOTO FROM PRODUTOS WHERE PRO_CODIGO = :CODIGO');
+  Query.AddParam('CODIGO', Codigo);
+  Query.Open;
+  if not Query.DataSet.IsEmpty then
+  begin
+    Stream := TMemoryStream.Create;
+    try
+      TBlobField(Query.DataSet.FieldByName('PRO_FOTO')).SaveToStream(Stream);
+      Stream.Position := 0;
+      Res.Send<TStream>(Stream).ContentType('image/jpeg');
+    except
+      Stream.Free;
+      Res.Status(THTTPStatus.NotFound);
+    end;
+  end
+  else
+    Res.Status(THTTPStatus.NotFound);
+end;
+
+class procedure TProdutosController.PostFotoProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Codigo: Integer;
+begin
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  Res.Send<TJSONObject>(TJSONObject.Create.AddPair('message', 'Foto atualizada')).Status(THTTPStatus.OK);
+end;
+
+class procedure TProdutosController.GetGradesProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query: iQuery;
+  Codigo: Integer;
+  aJson: TJSONArray;
+  oJson: TJSONObject;
+begin
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  Query := TDatabase.Query;
+  Query.Clear;
+  Query.Add('SELECT G.GRA_CODIGO, G.GRA_VALOR, G.GRA_VALOR_DINHEIRO, G.GRA_VALOR_PRAZO, T.TAM_SIGLA ');
+  Query.Add('FROM GRADES G ');
+  Query.Add('LEFT JOIN TAMANHO T ON T.TAM_CODIGO = G.GRA_TAM ');
+  Query.Add('WHERE G.GRA_PRO = :CODIGO ');
+  Query.Add('ORDER BY G.GRA_CODIGO');
+  Query.AddParam('CODIGO', Codigo);
+  Query.Open;
+  aJson := TJSONArray.Create;
+  Query.DataSet.First;
+  while not Query.DataSet.Eof do
+  begin
+    oJson := TJSONObject.Create;
+    oJson.AddPair('codigo', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_CODIGO').AsInteger));
+    oJson.AddPair('valor', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR').AsCurrency));
+    oJson.AddPair('valor_dinheiro', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR_DINHEIRO').AsCurrency));
+    oJson.AddPair('valor_prazo', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR_PRAZO').AsCurrency));
+    oJson.AddPair('tamanho', Query.DataSet.FieldByName('TAM_SIGLA').AsString);
+    aJson.AddElement(oJson);
+    Query.DataSet.Next;
+  end;
+  Res.Send<TJSONArray>(aJson);
+end;
+
+class procedure TProdutosController.GetGradeProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query: iQuery;
+  Produto: Integer;
+  Tamanho: string;
+  aJson: TJSONArray;
+  oJson: TJSONObject;
+begin
+  Produto := Req.Params.Items['codigo'].ToInteger;
+  Tamanho := Req.Params.Items['tamanho'];
+  Query := TDatabase.Query;
+  Query.Clear;
+  Query.Add('SELECT G.GRA_CODIGO, G.GRA_VALOR, G.GRA_VALOR_DINHEIRO, G.GRA_VALOR_PRAZO, T.TAM_SIGLA ');
+  Query.Add('FROM GRADES G ');
+  Query.Add('LEFT JOIN TAMANHO T ON T.TAM_CODIGO = G.GRA_TAM ');
+  Query.Add('WHERE G.GRA_PRO = :PRODUTO AND UPPER(T.TAM_SIGLA) = :TAMANHO ');
+  Query.Add('ORDER BY G.GRA_CODIGO');
+  Query.AddParam('PRODUTO', Produto);
+  Query.AddParam('TAMANHO', UpperCase(Tamanho));
+  Query.Open;
+  aJson := TJSONArray.Create;
+  Query.DataSet.First;
+  while not Query.DataSet.Eof do
+  begin
+    oJson := TJSONObject.Create;
+    oJson.AddPair('codigo', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_CODIGO').AsInteger));
+    oJson.AddPair('valor', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR').AsCurrency));
+    oJson.AddPair('valor_dinheiro', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR_DINHEIRO').AsCurrency));
+    oJson.AddPair('valor_prazo', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_VALOR_PRAZO').AsCurrency));
+    oJson.AddPair('tamanho', Query.DataSet.FieldByName('TAM_SIGLA').AsString);
+    aJson.AddElement(oJson);
+    Query.DataSet.Next;
+  end;
+  Res.Send<TJSONArray>(aJson);
+end;
+
+class procedure TProdutosController.GetProdutoPorCodigo(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Query    : iQuery;
+  Codigo: integer;
+  oJson    : TJSONObject;
+  CodPro: Integer;
+  Produto: TProdutos;
+begin
+  Query := TDatabase.Query;
+  Query.Clear;
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  Query.Add('SELECT P.PRO_CODIGO, P.PRO_VALORV, P.PRO_VALORC, P.PRO_VALORV_PRAZO, P.PRO_VALOR_DINHEIRO, P.PRO_GRU, P.PRO_FOR, ');
+  Query.Add('P.PRO_GRUPO1, P.PRO_MODELO, P.PRO_MARCA, P.PRO_COLECAO, P.PRO_REFERENCIA, P.PRO_EMBALAGEM, P.PRO_QUANTIDADE, ');
+  Query.Add('G.GRU_G1, G1.G1_NOME, ');
+  Query.Add('(SELECT FIRST 1 GRA_CODIGO FROM GRADES WHERE GRA_PRO = P.PRO_CODIGO) GRA_CODIGO ');
+  Query.Add('FROM PRODUTOS P ');
+  Query.Add('LEFT JOIN GRUPOS G ON P.PRO_GRU = G.GRU_CODIGO ');
+  Query.Add('LEFT JOIN GRUPO_1 G1 ON G1.G1_CODIGO = COALESCE(P.PRO_GRUPO1, G.GRU_G1) ');
+  Query.Add('WHERE P.PRO_CODIGO = :CODIGO');
+  Query.AddParam('CODIGO', Codigo);
+  Query.Open;
+  if not Query.DataSet.IsEmpty then
+  begin
+    CodPro := Query.DataSet.FieldByName('PRO_CODIGO').AsInteger;
+    Produto := TProdutos.Create(TDatabase.Connection);
+    try
+      Produto.BuscaDadosTabela(CodPro);
+      oJson := Produto.ToJsonObject;
+      oJson.AddPair('valor', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_VALORV').AsCurrency));
+      oJson.AddPair('valorv', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_VALORV').AsCurrency));
+      oJson.AddPair('valorc', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_VALORC').AsCurrency));
+      oJson.AddPair('valorv_prazo', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_VALORV_PRAZO').AsCurrency));
+      oJson.AddPair('valor_dinheiro', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_VALOR_DINHEIRO').AsCurrency));
+      oJson.AddPair('categoria', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_GRU').AsInteger));
+      oJson.AddPair('pro_for', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_FOR').AsInteger));
+      oJson.AddPair('codfor', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_FOR').AsInteger));
+      oJson.AddPair('grade', TJSONNumber.Create(Query.DataSet.FieldByName('GRA_CODIGO').AsInteger));
+      oJson.AddPair('grupo', TJSONNumber.Create(Query.DataSet.FieldByName('GRU_G1').AsInteger));
+      oJson.AddPair('g1_nome', Query.DataSet.FieldByName('G1_NOME').AsString);
+      oJson.AddPair('pro_grupo1', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_GRUPO1').AsInteger));
+      oJson.AddPair('pro_modelo', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_MODELO').AsInteger));
+      oJson.AddPair('modelo', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_MODELO').AsInteger));
+      oJson.AddPair('subgrupo', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_GRU').AsInteger));
+      oJson.AddPair('pro_cor', '');
+      oJson.AddPair('cor', '');
+      oJson.AddPair('pro_marca', Query.DataSet.FieldByName('PRO_MARCA').AsString);
+      oJson.AddPair('marca', Query.DataSet.FieldByName('PRO_MARCA').AsString);
+      oJson.AddPair('pro_colecao', Query.DataSet.FieldByName('PRO_COLECAO').AsString);
+      oJson.AddPair('colecao', Query.DataSet.FieldByName('PRO_COLECAO').AsString);
+      oJson.AddPair('pro_referencia', Query.DataSet.FieldByName('PRO_REFERENCIA').AsString);
+      oJson.AddPair('referencia', Query.DataSet.FieldByName('PRO_REFERENCIA').AsString);
+      oJson.AddPair('embalagem', Query.DataSet.FieldByName('PRO_EMBALAGEM').AsString);
+      oJson.AddPair('pro_embalagem', Query.DataSet.FieldByName('PRO_EMBALAGEM').AsString);
+      oJson.AddPair('quantidade', TJSONNumber.Create(Query.DataSet.FieldByName('PRO_QUANTIDADE').AsFloat));
+      if oJson.GetValue('pro_cfop') = nil then oJson.AddPair('pro_cfop', Produto.Cfop);
+      if oJson.GetValue('PRO_COD_FISCAL') = nil then oJson.AddPair('PRO_COD_FISCAL', TJSONNumber.Create(Produto.Pro_cod_fiscal));
+      if oJson.GetValue('PRO_FISCAL_GERAR') = nil then oJson.AddPair('PRO_FISCAL_GERAR', Produto.Pro_fiscal_gerar);
+      if oJson.GetValue('PRO_EMITIR_NEGATIVO') = nil then oJson.AddPair('PRO_EMITIR_NEGATIVO', Produto.Pro_emitir_negativo);
+      if oJson.GetValue('PRO_CFOP') = nil then oJson.AddPair('PRO_CFOP', Produto.Cfop);
+      Res.Send<TJSONObject>(oJson);
+    finally
+      Produto.DisposeOf;
+    end;
+  end else
+    Res.Send<TJSONObject>(TJSONObject.Create.AddPair('message', 'Produto not found')).Status(THTTPStatus.BadRequest);
+end;
+
+class procedure TProdutosController.GetNiveisProduto(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Codigo: integer;
+  aJson: TJSONArray;
+begin  
+  Codigo := Req.Params.Items['codigo'].ToInteger;
+  aJson := BuscaNiveisProduto(Codigo);
+  if aJson.Count > 0 then
+    Res.Send<TJSONArray>(aJson)
+  else
+    Res.Send<TJSONObject>(TJSONObject.Create.AddPair('message', 'Niveis not found')).Status(THTTPStatus.BadRequest);
+end;
+
+class function TProdutosController.BuscaNiveisProduto(CodPro: integer): TJsonArray;
+var
+  Niveis: TNivel;
+  ListaNiveis: TList<TNivel>;
+  i: Integer;
+begin
+  Niveis := TNivel.Create(TDatabase.Connection);
+  Niveis.CriaTabela;
+  Result := TJSONArray.Create;
+  ListaNiveis := Niveis.PreencheListaWhere<TNivel>('NI_PRO='+CodPro.ToString, 'NI_CODIGO');
+  for i := 0 to Pred(ListaNiveis.Count) do
+    Result.AddElement(ListaNiveis[i].ToJsonObject); 
+end;
+
+class procedure TProdutosController.Post(Req: THorseRequest; Res: THorseResponse);
+var
+  Produtos: TProdutos;
+  lJsonObj: TJSONObject;
+  Query: iQuery;
+begin
+  try
+    Produtos := TProdutos.Create(TDatabase.Connection).fromJson<TProdutos>(Req.Body);
+    Produtos.CriaTabela;
+
+    if Req.Body <> '' then
+    begin
+      lJsonObj := TJSONObject.ParseJSONValue(Req.Body) as TJSONObject;
+      if Assigned(lJsonObj) then
+      begin
+        try
+          if lJsonObj.GetValue('pro_cod_fiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('pro_cod_fiscal').Value, 0)
+          else if lJsonObj.GetValue('Pro_cod_fiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('Pro_cod_fiscal').Value, 0)
+          else if lJsonObj.GetValue('proCodFiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('proCodFiscal').Value, 0);
+
+          if lJsonObj.GetValue('pro_fiscal_gerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('pro_fiscal_gerar').Value
+          else if lJsonObj.GetValue('Pro_fiscal_gerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('Pro_fiscal_gerar').Value
+          else if lJsonObj.GetValue('proFiscalGerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('proFiscalGerar').Value;
+
+          if lJsonObj.GetValue('pro_emitir_negativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('pro_emitir_negativo').Value
+          else if lJsonObj.GetValue('Pro_emitir_negativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('Pro_emitir_negativo').Value
+          else if lJsonObj.GetValue('proEmitirNegativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('proEmitirNegativo').Value;
+        finally
+          lJsonObj.Free;
+        end;
+      end;
+    end;
+
+    if Produtos.Codigo = 0 then
+      Produtos.Codigo := GeraCodigo('PRODUTOS', 'PRO_CODIGO');
+
+    if Produtos.Grupo1 <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 G1_CODIGO FROM GRUPO_1 ORDER BY G1_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Produtos.Grupo1 := Query.Dataset.FieldByName('G1_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    if Produtos.Gru <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 GRU_CODIGO FROM GRUPOS ORDER BY GRU_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Produtos.Gru := Query.Dataset.FieldByName('GRU_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    if Produtos.CodFor <= 0 then
+      Produtos.CodFor := 1;
+    if Produtos.Embalagem = '' then
+      Produtos.Embalagem := 'UN';
+    if Produtos.Estado = '' then
+      Produtos.Estado := 'ATIVO';
+
+    Produtos.SalvaNoBanco(1);
+
+    try
+      Query := TDatabase.Query;
+      Query.Clear;
+      Query.Add('UPDATE PRODUTOS SET ');
+      Query.Add('PRO_COD_FISCAL = :PRO_COD_FISCAL, ');
+      Query.Add('PRO_FISCAL_GERAR = :PRO_FISCAL_GERAR, ');
+      Query.Add('PRO_EMITIR_NEGATIVO = :PRO_EMITIR_NEGATIVO ');
+      Query.Add('WHERE PRO_CODIGO = :PRO_CODIGO');
+      Query.AddParam('PRO_COD_FISCAL', Produtos.Pro_cod_fiscal);
+      if Produtos.Pro_fiscal_gerar <> '' then
+        Query.AddParam('PRO_FISCAL_GERAR', Produtos.Pro_fiscal_gerar)
+      else
+        Query.AddParam('PRO_FISCAL_GERAR', 'S');
+      if Produtos.Pro_emitir_negativo <> '' then
+        Query.AddParam('PRO_EMITIR_NEGATIVO', Produtos.Pro_emitir_negativo)
+      else
+        Query.AddParam('PRO_EMITIR_NEGATIVO', 'N');
+      Query.AddParam('PRO_CODIGO', Produtos.Codigo);
+      Query.ExecSQL;
+    except
+    end;
+
+    Res.Send<TJSONObject>(Produtos.ToJsonObject).Status(THTTPStatus.Created);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.Put(Req: THorseRequest; Res: THorseResponse);
+var
+  Produtos: TProdutos;
+  lJsonObj: TJSONObject;
+  Query: iQuery;
+begin
+  try
+    Produtos := TProdutos.Create(TDatabase.Connection).fromJson<TProdutos>(Req.Body);
+    Produtos.CriaTabela;
+
+    if Req.Body <> '' then
+    begin
+      lJsonObj := TJSONObject.ParseJSONValue(Req.Body) as TJSONObject;
+      if Assigned(lJsonObj) then
+      begin
+        try
+          if lJsonObj.GetValue('pro_cod_fiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('pro_cod_fiscal').Value, 0)
+          else if lJsonObj.GetValue('Pro_cod_fiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('Pro_cod_fiscal').Value, 0)
+          else if lJsonObj.GetValue('proCodFiscal') <> nil then
+            Produtos.Pro_cod_fiscal := StrToIntDef(lJsonObj.GetValue('proCodFiscal').Value, 0);
+
+          if lJsonObj.GetValue('pro_fiscal_gerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('pro_fiscal_gerar').Value
+          else if lJsonObj.GetValue('Pro_fiscal_gerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('Pro_fiscal_gerar').Value
+          else if lJsonObj.GetValue('proFiscalGerar') <> nil then
+            Produtos.Pro_fiscal_gerar := lJsonObj.GetValue('proFiscalGerar').Value;
+
+          if lJsonObj.GetValue('pro_emitir_negativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('pro_emitir_negativo').Value
+          else if lJsonObj.GetValue('Pro_emitir_negativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('Pro_emitir_negativo').Value
+          else if lJsonObj.GetValue('proEmitirNegativo') <> nil then
+            Produtos.Pro_emitir_negativo := lJsonObj.GetValue('proEmitirNegativo').Value;
+        finally
+          lJsonObj.Free;
+        end;
+      end;
+    end;
+
+    if Produtos.Grupo1 <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 G1_CODIGO FROM GRUPO_1 ORDER BY G1_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Produtos.Grupo1 := Query.Dataset.FieldByName('G1_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    if Produtos.Gru <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 GRU_CODIGO FROM GRUPOS ORDER BY GRU_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Produtos.Gru := Query.Dataset.FieldByName('GRU_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    Produtos.SalvaNoBanco(1);
+
+    try
+      Query := TDatabase.Query;
+      Query.Clear;
+      Query.Add('UPDATE PRODUTOS SET ');
+      Query.Add('PRO_COD_FISCAL = :PRO_COD_FISCAL, ');
+      Query.Add('PRO_FISCAL_GERAR = :PRO_FISCAL_GERAR, ');
+      Query.Add('PRO_EMITIR_NEGATIVO = :PRO_EMITIR_NEGATIVO ');
+      Query.Add('WHERE PRO_CODIGO = :PRO_CODIGO');
+      Query.AddParam('PRO_COD_FISCAL', Produtos.Pro_cod_fiscal);
+      if Produtos.Pro_fiscal_gerar <> '' then
+        Query.AddParam('PRO_FISCAL_GERAR', Produtos.Pro_fiscal_gerar)
+      else
+        Query.AddParam('PRO_FISCAL_GERAR', 'S');
+      if Produtos.Pro_emitir_negativo <> '' then
+        Query.AddParam('PRO_EMITIR_NEGATIVO', Produtos.Pro_emitir_negativo)
+      else
+        Query.AddParam('PRO_EMITIR_NEGATIVO', 'N');
+      Query.AddParam('PRO_CODIGO', Produtos.Codigo);
+      Query.ExecSQL;
+    except
+    end;
+
+    Res.Send<TJSONObject>(Produtos.ToJsonObject).Status(THTTPStatus.OK);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.SalvarCadastroRapido(Req: THorseRequest; Res: THorseResponse);
+var
+  LBodyObj: TJSONObject;
+  Query: iQuery;
+  Cod, Gru, Gru1, ModCod, Forn: Integer;
+  ValVista, ValCusto, ValPrazo, ValDinheiro: Double;
+  Qtd, QtdMin: Double;
+  Nome, Desc, CodBarra, Estado, ValStr, Embalagem: string;
+  MarcaStr, ColecaoStr, RefStr: string;
+  Exists: Boolean;
+
+  function ParseDoubleField(const FieldNames: array of string): Double;
+  var
+    fname: string;
+    jsVal: TJSONValue;
+  begin
+    Result := 0.0;
+    for fname in FieldNames do
+    begin
+      jsVal := LBodyObj.GetValue(fname);
+      if Assigned(jsVal) and not jsVal.Null then
+      begin
+        ValStr := jsVal.Value;
+        Result := StrToFloatDef(StringReplace(ValStr, ',', '.', [rfReplaceAll]), 0.0);
+        if Result > 0 then Exit;
+      end;
+    end;
+  end;
+
+  function ParseIntField(const FieldNames: array of string; DefaultVal: Integer): Integer;
+  var
+    fname: string;
+    jsVal: TJSONValue;
+  begin
+    Result := DefaultVal;
+    for fname in FieldNames do
+    begin
+      jsVal := LBodyObj.GetValue(fname);
+      if Assigned(jsVal) and not jsVal.Null then
+      begin
+        Result := StrToIntDef(jsVal.Value, DefaultVal);
+        if Result > 0 then Exit;
+      end;
+    end;
+  end;
+
+begin
+  try
+    LBodyObj := Req.Body<TJSONObject>;
+    if not Assigned(LBodyObj) then
+    begin
+      Res.Send<TJSONObject>(TJSONObject.Create.AddPair('erro', 'Payload JSON invalido')).Status(THTTPStatus.BadRequest);
+      Exit;
+    end;
+
+    Cod := ParseIntField(['codigo', 'Pro_codigo', 'pro_codigo', 'PRO_CODIGO'], 0);
+    if Cod <= 0 then
+      Cod := GeraCodigo('PRODUTOS', 'PRO_CODIGO');
+
+    Nome := '';
+    if LBodyObj.GetValue('nome') <> nil then Nome := LBodyObj.GetValue('nome').Value
+    else if LBodyObj.GetValue('Nome') <> nil then Nome := LBodyObj.GetValue('Nome').Value
+    else if LBodyObj.GetValue('Pro_nome') <> nil then Nome := LBodyObj.GetValue('Pro_nome').Value;
+    Nome := UpperCase(Trim(Nome));
+    Desc := Copy(Nome, 1, 30);
+
+    CodBarra := '';
+    if LBodyObj.GetValue('codbarra') <> nil then CodBarra := LBodyObj.GetValue('codbarra').Value
+    else if LBodyObj.GetValue('Codbarra') <> nil then CodBarra := LBodyObj.GetValue('Codbarra').Value
+    else if LBodyObj.GetValue('pro_codbarra') <> nil then CodBarra := LBodyObj.GetValue('pro_codbarra').Value;
+
+    ValCusto := ParseDoubleField(['valorc', 'Valorc', 'pro_valorc', 'PRO_VALORC']);
+    ValVista := ParseDoubleField(['valor', 'Valor', 'valorv', 'Valorv', 'pro_valor', 'PRO_VALORV']);
+    ValDinheiro := ParseDoubleField(['valor_dinheiro', 'Valor_dinheiro', 'valordinheiro', 'pro_valor_dinheiro', 'PRO_VALOR_DINHEIRO']);
+    ValPrazo := ParseDoubleField(['valorv_prazo', 'Valorv_prazo', 'pro_valorv_prazo', 'PRO_VALORV_PRAZO', 'valorprazo', 'valorp', 'pro_valorp']);
+
+    if ValDinheiro <= 0 then ValDinheiro := ValVista;
+    if ValPrazo <= 0 then ValPrazo := ValVista;
+
+    Gru := ParseIntField(['subgrupo', 'Subgrupo', 'categoria', 'Categoria', 'pro_gru', 'PRO_GRU'], 1);
+    Gru1 := ParseIntField(['grupo', 'Grupo', 'pro_grupo1', 'PRO_GRUPO1', 'g1', 'G1'], 0);
+    ModCod := ParseIntField(['modelo', 'Modelo', 'pro_modelo', 'PRO_MODELO'], 0);
+    Forn := ParseIntField(['pro_for', 'Pro_for', 'PRO_FOR', 'fornecedor', 'Fornecedor', 'codfor', 'CodFor'], 1);
+
+    // Se Gru1 <= 0, busca o vinculo GRU_G1 de GRUPOS
+    if (Gru1 <= 0) and (Gru > 0) then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 GRU_G1 FROM GRUPOS WHERE GRU_CODIGO = :GRU');
+        Query.AddParam('GRU', Gru);
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Gru1 := Query.Dataset.FieldByName('GRU_G1').AsInteger;
+      except
+      end;
+    end;
+
+    // Se ainda <= 0, busca o primeiro G1_CODIGO existente em GRUPO_1
+    if Gru1 <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 G1_CODIGO FROM GRUPO_1 ORDER BY G1_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Gru1 := Query.Dataset.FieldByName('G1_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    // Se Gru <= 0, busca o primeiro GRU_CODIGO em GRUPOS
+    if Gru <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 GRU_CODIGO FROM GRUPOS ORDER BY GRU_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Gru := Query.Dataset.FieldByName('GRU_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    // Se ModCod <= 0, busca o primeiro MOD_CODIGO em MODELOS se houver
+    if ModCod <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 MOD_CODIGO FROM MODELOS ORDER BY MOD_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          ModCod := Query.Dataset.FieldByName('MOD_CODIGO').AsInteger;
+      except
+      end;
+    end;
+
+    // Se Forn <= 0, busca o primeiro FOR_CODIGO em FORNECEDORES
+    if Forn <= 0 then
+    begin
+      try
+        Query := TDatabase.Query;
+        Query.Clear;
+        Query.Add('SELECT FIRST 1 FOR_CODIGO FROM FORNECEDORES ORDER BY FOR_CODIGO');
+        Query.Open;
+        if not Query.Dataset.Eof then
+          Forn := Query.Dataset.FieldByName('FOR_CODIGO').AsInteger
+        else
+          Forn := 1;
+      except
+        Forn := 1;
+      end;
+    end;
+
+
+
+    MarcaStr := '';
+    if LBodyObj.GetValue('marca') <> nil then MarcaStr := LBodyObj.GetValue('marca').Value
+    else if LBodyObj.GetValue('pro_marca') <> nil then MarcaStr := LBodyObj.GetValue('pro_marca').Value;
+
+    ColecaoStr := '';
+    if LBodyObj.GetValue('colecao') <> nil then ColecaoStr := LBodyObj.GetValue('colecao').Value
+    else if LBodyObj.GetValue('pro_colecao') <> nil then ColecaoStr := LBodyObj.GetValue('pro_colecao').Value;
+
+    RefStr := '';
+    if LBodyObj.GetValue('referencia') <> nil then RefStr := LBodyObj.GetValue('referencia').Value
+    else if LBodyObj.GetValue('pro_referencia') <> nil then RefStr := LBodyObj.GetValue('pro_referencia').Value;
+
+    Estado := 'ATIVO';
+    if LBodyObj.GetValue('estado') <> nil then Estado := LBodyObj.GetValue('estado').Value
+    else if LBodyObj.GetValue('Estado') <> nil then Estado := LBodyObj.GetValue('Estado').Value;
+
+    Embalagem := 'UN';
+    if LBodyObj.GetValue('embalagem') <> nil then Embalagem := LBodyObj.GetValue('embalagem').Value
+    else if LBodyObj.GetValue('Embalagem') <> nil then Embalagem := LBodyObj.GetValue('Embalagem').Value
+    else if LBodyObj.GetValue('pro_embalagem') <> nil then Embalagem := LBodyObj.GetValue('pro_embalagem').Value
+    else if LBodyObj.GetValue('PRO_EMBALAGEM') <> nil then Embalagem := LBodyObj.GetValue('PRO_EMBALAGEM').Value;
+    Embalagem := UpperCase(Trim(Embalagem));
+    if Embalagem = '' then Embalagem := 'UN';
+
+    Qtd := ParseDoubleField(['quantidade', 'Quantidade', 'pro_quantidade', 'PRO_QUANTIDADE']);
+    QtdMin := ParseDoubleField(['quantidadem', 'Quantidadem', 'pro_quantidadem', 'PRO_QUANTIDADEM']);
+
+    Query := TDatabase.Query;
+    Query.Clear;
+    Query.Add('SELECT FIRST 1 PRO_CODIGO FROM PRODUTOS WHERE PRO_CODIGO = :CODIGO');
+    Query.AddParam('CODIGO', Cod);
+    Query.Open;
+    Exists := not Query.Dataset.Eof;
+
+    Query.Clear;
+    if Exists then
+    begin
+      Query.Add('UPDATE PRODUTOS SET ');
+      Query.Add('PRO_NOME = :NOME, ');
+      Query.Add('PRO_DESCRICAO = :DESCRICAO, ');
+      Query.Add('PRO_VALORV = :VALORV, ');
+      Query.Add('PRO_VALORC = :VALORC, ');
+      Query.Add('PRO_VALORV_PRAZO = :VALORPRAZO, ');
+      Query.Add('PRO_VALOR_DINHEIRO = :VALORDINHEIRO, ');
+      Query.Add('PRO_GRU = :GRU, ');
+      Query.Add('PRO_GRUPO1 = :GRU1, ');
+      Query.Add('PRO_MODELO = :MODELO, ');
+      Query.Add('PRO_MARCA = :MARCA, ');
+      Query.Add('PRO_COLECAO = :COLECAO, ');
+      Query.Add('PRO_REFERENCIA = :REFERENCIA, ');
+      Query.Add('PRO_FOR = :FORN, ');
+      Query.Add('PRO_CODBARRA = :CODBARRA, ');
+      Query.Add('PRO_EMBALAGEM = :EMBALAGEM, ');
+      Query.Add('PRO_QUANTIDADE = :QUANTIDADE, ');
+      Query.Add('PRO_QUANTIDADEM = :QUANTIDADEM, ');
+      Query.Add('PRO_ESTADO = :ESTADO ');
+      Query.Add('WHERE PRO_CODIGO = :CODIGO');
+    end
+    else
+    begin
+      Query.Add('INSERT INTO PRODUTOS (');
+      Query.Add('PRO_CODIGO, PRO_NOME, PRO_DESCRICAO, PRO_VALORV, PRO_VALORC, ');
+      Query.Add('PRO_VALORV_PRAZO, PRO_VALOR_DINHEIRO, PRO_GRU, PRO_GRUPO1, PRO_MODELO, ');
+      Query.Add('PRO_MARCA, PRO_COLECAO, PRO_REFERENCIA, PRO_FOR, ');
+      Query.Add('PRO_CODBARRA, PRO_EMBALAGEM, PRO_ESTADO, PRO_QUANTIDADE, PRO_QUANTIDADEM');
+      Query.Add(') VALUES (');
+      Query.Add(':CODIGO, :NOME, :DESCRICAO, :VALORV, :VALORC, ');
+      Query.Add(':VALORPRAZO, :VALORDINHEIRO, :GRU, :GRU1, :MODELO, ');
+      Query.Add(':MARCA, :COLECAO, :REFERENCIA, :FORN, ');
+      Query.Add(':CODBARRA, :EMBALAGEM, :ESTADO, :QUANTIDADE, :QUANTIDADEM');
+      Query.Add(')');
+    end;
+
+    Query.AddParam('CODIGO', Cod);
+    Query.AddParam('NOME', Nome);
+    Query.AddParam('DESCRICAO', Desc);
+    Query.AddParam('VALORV', ValVista);
+    Query.AddParam('VALORC', ValCusto);
+    Query.AddParam('VALORPRAZO', ValPrazo);
+    Query.AddParam('VALORDINHEIRO', ValDinheiro);
+    Query.AddParam('GRU', Gru);
+    Query.AddParam('GRU1', Gru1);
+    Query.AddParam('MODELO', ModCod);
+    Query.AddParam('MARCA', MarcaStr);
+    Query.AddParam('COLECAO', ColecaoStr);
+    Query.AddParam('REFERENCIA', RefStr);
+    Query.AddParam('FORN', Forn);
+    Query.AddParam('CODBARRA', CodBarra);
+    Query.AddParam('EMBALAGEM', Embalagem);
+    Query.AddParam('QUANTIDADE', Qtd);
+    Query.AddParam('QUANTIDADEM', QtdMin);
+    Query.AddParam('ESTADO', Estado);
+    Query.ExecSQL;
+
+    // Atualizacao de campos opcionais protegida contra erro de coluna inexistente
+    try
+      Query.Clear;
+      Query.Add('UPDATE PRODUTOS SET PRO_CADASTRAR = ''N'' WHERE PRO_CODIGO = :COD');
+      Query.AddParam('COD', Cod);
+      Query.ExecSQL;
+    except
+    end;
+
+    try
+      Query.Clear;
+      Query.Add('UPDATE PRODUTOS SET PRO_FISCAL_GERAR = ''S'', PRO_EMITIR_NEGATIVO = ''N'' WHERE PRO_CODIGO = :COD');
+      Query.AddParam('COD', Cod);
+      Query.ExecSQL;
+    except
+    end;
+
+    Res.Send<TJSONObject>(TJSONObject.Create
+      .AddPair('sucesso', TJSONBool.Create(True))
+      .AddPair('codigo', TJSONNumber.Create(Cod))
+      .AddPair('nome', Nome)
+    ).Status(THTTPStatus.OK);
+  except
+    on E: Exception do
+      Res.Send<TJSONObject>(TJSONObject.Create.AddPair('erro', E.Message)).Status(THTTPStatus.InternalServerError);
+  end;
+end;
+
+class procedure TProdutosController.Registrar;
+begin
+  THorse.Get('/v1/produtos', Get);
+  THorse.Post('/v1/produtos', Post);
+  THorse.Put('/v1/produtos', Put);
+  THorse.Post('/v1/produtos/cadastro-rapido', SalvarCadastroRapido);
+  THorse.Put('/v1/produtos/cadastro-rapido', SalvarCadastroRapido);
+  THorse.Get('/v1/produtos/:codigo', GetProdutoPorCodigo);
+  THorse.Get('/v1/produtos/:codigo/niveis', GetNiveisProduto);
+  THorse.Get('/v1/categorias', GetCategorias);
+  THorse.Get('/v1/categorias/:codigo/foto', GetFotoCategoria);
+  THorse.Get('/v1/produtos/:codigo/foto', GetFotoProduto);
+  THorse.Post('/v1/produtos/:codigo/foto', PostFotoProduto);
+  THorse.Get('/v1/produtos/grades/:codigo', GetGradesProduto);
+  THorse.Get('/v1/produtos/grades/:codigo/:tamanho', GetGradeProduto);
+end;
+
+initialization
+  Swagger
+    .Path('produtos')
+      .Tag('produtos')
+      .GET('Lista Produtos', 'Lista produtos por filtros')
+        .AddResponse(200, 'Operacao bem sucedida')
+          .Schema(TProdutos)
+          .IsArray(True)
+        .&End
+        .AddResponse(400).&End
+        .AddResponse(500).&End
+      .&End
+      .POST('Criar Produtos', 'Cria um(a) novo(a) Produtos')
+        .AddParamBody('Dados do(a) Produtos', 'Produtos')
+          .Required(True)
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(201, 'Created')
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+      .PUT('Atualiza Produtos', 'Atualiza os dados de um(a) Produtos')
+        .AddParamBody('Dados do(a) Produtos', 'Produtos')
+          .Required(True)
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(200, 'Ok')
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+    .&End
+
+    .Path('produtos/{codigo}')
+      .Tag('produtos')
+      .GET('Obtem Produto por codigo', 'Retorna produto por codigo')
+        .AddParamPath('codigo', 'Codigo do produto').Required(True).Schema(SWAG_INTEGER).&End
+        .AddResponse(200).&End
+        .AddResponse(400).&End
+        .AddResponse(500).&End
+      .&End
+    .&End
+
+    .Path('produtos/{codigo}/niveis')
+      .Tag('produtos')
+      .GET('Obtem niveis do produto', 'Retorna grades/niveis do produto')
+        .AddParamPath('codigo', 'Codigo do produto').Required(True).Schema(SWAG_INTEGER).&End
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+    .Path('categorias')
+      .Tag('produtos')
+      .GET('Categorias', 'Lista categorias')
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+    .Path('categorias/{codigo}/foto')
+      .Tag('produtos')
+      .GET('Foto da categoria', 'Retorna foto da categoria')
+        .AddParamPath('codigo', 'Codigo da categoria').Required(True).Schema(SWAG_INTEGER).&End
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+    .Path('produtos/{codigo}/foto')
+      .Tag('produtos')
+      .GET('Foto do produto', 'Retorna foto do produto')
+        .AddParamPath('codigo', 'Codigo do produto').Required(True).Schema(SWAG_INTEGER).&End
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+    .Path('produtos/grades/{codigo}')
+      .Tag('produtos')
+      .GET('Grades do produto', 'Retorna grades do produto')
+        .AddParamPath('codigo', 'Codigo do produto').Required(True).Schema(SWAG_INTEGER).&End
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+    .Path('produtos/grades/{codigo}/{tamanho}')
+      .Tag('produtos')
+      .GET('Grade por tamanho', 'Retorna grade do produto por tamanho')
+        .AddParamPath('codigo', 'Codigo do produto').Required(True).Schema(SWAG_INTEGER).&End
+        .AddParamPath('tamanho', 'Sigla do tamanho').Required(True).Schema(SWAG_STRING).&End
+        .AddResponse(200).&End
+      .&End
+    .&End
+
+  .&End
+
+end.
