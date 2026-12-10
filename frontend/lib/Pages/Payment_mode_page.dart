@@ -65,6 +65,8 @@ class PaymentModePage extends StatefulWidget {
   final int? vendaSalvaCodigo;
   final List<Itens>? itens;
   final String? condicaoPagamentoInicial;
+  final String? observacao;
+  final String? prazoEntrega;
 
   const PaymentModePage({
     Key? key,
@@ -74,6 +76,8 @@ class PaymentModePage extends StatefulWidget {
     this.vendaSalvaCodigo,
     this.itens,
     this.condicaoPagamentoInicial,
+    this.observacao,
+    this.prazoEntrega,
   }) : super(key: key);
 
   @override
@@ -1425,6 +1429,8 @@ class _PaymentModePageState extends State<PaymentModePage> {
                   'duplicata': p.duplicata,
                   'vencimento': p.vencimento.toIso8601String(),
                 }).toList(),
+                observacao: widget.observacao,
+                prazoEntrega: widget.prazoEntrega,
               );
             },
           );

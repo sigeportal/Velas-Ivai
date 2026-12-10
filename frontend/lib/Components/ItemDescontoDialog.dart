@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 /// Diálogo modal para inserção e ajuste de item com quantidade e descontos (% ou R$),
 /// baseado no layout de descontos-itens.jpeg do Ganço Vendas Mobile.
@@ -43,6 +45,7 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
   late final TextEditingController _precoUnitarioController;
 
   double _quantidade = 1.0;
+  double _estoqueFisico = 0.0;
   double _precoUnitario = 0.0;
   double _percDesconto = 0.0;
   double _valDesconto = 0.0;
@@ -56,13 +59,18 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
 
     _precoUnitario = double.tryParse((item?['valor'] ?? p['valor'] ?? p['valorv'] ?? 0.0).toString()) ?? 0.0;
     _quantidade = double.tryParse((item?['quantidade'] ?? 1.0).toString()) ?? 1.0;
+    _estoqueFisico = double.tryParse((p['estoque'] ??
+                (item == null ? (p['quantidade'] ?? p['PRO_QUANTIDADE']) : null) ??
+                0.0)
+            .toString()) ??
+        0.0;
     _valDesconto = double.tryParse((item?['desconto'] ?? 0.0).toString()) ?? 0.0;
 
-    if (_precoUnitario > 0 && _valDesconto > 0) {
+    if (_precoUnitario > 0 && _valDesconto > 0 && _quantidade > 0) {
       _percDesconto = (_valDesconto / (_precoUnitario * _quantidade)) * 100;
     }
 
-    _qtdController = TextEditingController(text: _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2));
+    _qtdController = TextEditingController(text: formatarQuantidade(_quantidade));
     _precoUnitarioController = TextEditingController(text: _precoUnitario.toStringAsFixed(2).replaceAll('.', ','));
     _percDescontoController = TextEditingController(text: _percDesconto.toStringAsFixed(2).replaceAll('.', ','));
     _valDescontoController = TextEditingController(text: _valDesconto.toStringAsFixed(2).replaceAll('.', ','));
@@ -96,18 +104,77 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
     setState(() {});
   }
 
-  void _alterarQuantidade(double delta) {
+  void _definirQuantidade(double novaQtd, {bool atualizarCampo = true}) {
+    final ajustada = double.parse((novaQtd < 0.001 ? 0.001 : novaQtd).toStringAsFixed(3));
     setState(() {
-      _quantidade += delta;
-      if (_quantidade < 1) _quantidade = 1;
-      _qtdController.text = _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2);
-      // Ajusta o valor do desconto proporcional se houver percentual
+      _quantidade = ajustada;
+      if (atualizarCampo) {
+        final txt = formatarQuantidade(_quantidade);
+        _qtdController.value = TextEditingValue(
+          text: txt,
+          selection: TextSelection.collapsed(offset: txt.length),
+        );
+      }
       if (_percDesconto > 0) {
         _valDesconto = (_precoUnitario * _quantidade) * (_percDesconto / 100);
         _valDescontoController.text = _valDesconto.toStringAsFixed(2).replaceAll('.', ',');
       }
-      _recalcularTotal();
+      final subtotal = _precoUnitario * _quantidade;
+      _total = subtotal - _valDesconto;
+      if (_total < 0) _total = 0.0;
     });
+  }
+
+  void _alterarQuantidade(double delta) {
+    final nova = double.parse((_quantidade + delta).toStringAsFixed(3));
+    if (nova > 0) {
+      _definirQuantidade(nova);
+    } else if (delta < 0) {
+      if (_quantidade > 0.5) {
+        _definirQuantidade(0.5);
+      } else if (_quantidade > 0.25) {
+        _definirQuantidade(0.25);
+      } else {
+        _definirQuantidade(0.1);
+      }
+    }
+  }
+
+  void _onQuantidadeChanged(String valStr) {
+    final parsed = _parseDecimal(valStr);
+    setState(() {
+      _quantidade = parsed > 0 ? double.parse(parsed.toStringAsFixed(3)) : 0.0;
+      if (_percDesconto > 0) {
+        _valDesconto = (_precoUnitario * _quantidade) * (_percDesconto / 100);
+        _valDescontoController.text = _valDesconto.toStringAsFixed(2).replaceAll('.', ',');
+      }
+      final subtotal = _precoUnitario * _quantidade;
+      _total = subtotal - _valDesconto;
+      if (_total < 0) _total = 0.0;
+    });
+  }
+
+  Widget _buildQuickFractionBtn(String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: widget.primaryColor.withValues(alpha: 0.45)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: widget.primaryColor,
+          ),
+        ),
+      ),
+    );
   }
 
   void _onPercDescontoChanged(String valStr) {
@@ -134,7 +201,7 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
     final nome = (p['nome'] ?? p['PRO_NOME'] ?? '').toString().toUpperCase();
     final codigo = p['codigo'] ?? p['PRO_CODIGO'] ?? 0;
     final embalagem = (p['embalagem'] ?? p['pro_embalagem'] ?? 'UN').toString().toUpperCase();
-    final estoque = double.tryParse((p['quantidade'] ?? p['PRO_QUANTIDADE'] ?? 0.0).toString()) ?? 0.0;
+    final estoque = _estoqueFisico;
     final grupo = (p['g1_nome'] ?? p['grupo_nome'] ?? p['categoria_nome'] ?? 'GERAL').toString().toUpperCase();
     final referencia = (p['referencia'] ?? p['pro_referencia'] ?? '').toString();
 
@@ -204,7 +271,7 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
                       const SizedBox(height: 12),
                     ],
 
-                    // Quantidade e Estoque
+                    // Quantidade (com suporte a fracionamento) e Estoque
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -212,73 +279,105 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: Colors.grey.shade200),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Column(
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                'QUANTIDADE',
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  IconButton(
-                                    style: IconButton.styleFrom(
-                                      backgroundColor: Colors.white,
-                                      elevation: 1,
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                    ),
-                                    icon: Icon(Icons.remove, color: widget.primaryColor, size: 20),
-                                    onPressed: () => _alterarQuantidade(-1),
+                                  Text(
+                                    'QUANTIDADE (ACEITA FRAÇÕES)',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
                                   ),
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    width: 64,
-                                    height: 40,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      border: Border.all(color: Colors.grey.shade300),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      _quantidade.toStringAsFixed(_quantidade % 1 == 0 ? 0 : 2),
-                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                    ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      IconButton(
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: Colors.white,
+                                          elevation: 1,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        icon: Icon(Icons.remove, color: widget.primaryColor, size: 20),
+                                        onPressed: () => _alterarQuantidade(-1),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      SizedBox(
+                                        width: 88,
+                                        child: TextFormField(
+                                          controller: _qtdController,
+                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                          inputFormatters: [
+                                            FilteringTextInputFormatter.allow(RegExp(r'^\d*[,.]?\d{0,3}')),
+                                          ],
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                          onTap: () {
+                                            _qtdController.selection = TextSelection(
+                                              baseOffset: 0,
+                                              extentOffset: _qtdController.text.length,
+                                            );
+                                          },
+                                          onChanged: _onQuantidadeChanged,
+                                          decoration: InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                                            border: OutlineInputBorder(
+                                              borderRadius: BorderRadius.circular(8),
+                                              borderSide: BorderSide(color: Colors.grey.shade300),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      IconButton(
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: widget.primaryColor,
+                                          elevation: 1,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        icon: const Icon(Icons.add, color: Colors.white, size: 20),
+                                        onPressed: () => _alterarQuantidade(1),
+                                      ),
+                                    ],
                                   ),
-                                  const SizedBox(width: 8),
-                                  IconButton(
-                                    style: IconButton.styleFrom(
-                                      backgroundColor: widget.primaryColor,
-                                      elevation: 1,
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ],
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    'ESTOQUE FÍSICO',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    formatarQuantidade(estoque),
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: estoque > 0 ? const Color(0xFF0F172A) : Colors.red,
                                     ),
-                                    icon: const Icon(Icons.add, color: Colors.white, size: 20),
-                                    onPressed: () => _alterarQuantidade(1),
                                   ),
                                 ],
                               ),
                             ],
                           ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
                             children: [
-                              Text(
-                                'ESTOQUE FÍSICO',
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                estoque.toStringAsFixed(estoque % 1 == 0 ? 0 : 2),
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: estoque > 0 ? const Color(0xFF0F172A) : Colors.red,
-                                ),
-                              ),
+                              _buildQuickFractionBtn('0,25', () => _definirQuantidade(0.25)),
+                              _buildQuickFractionBtn('0,5', () => _definirQuantidade(0.5)),
+                              _buildQuickFractionBtn('0,75', () => _definirQuantidade(0.75)),
+                              _buildQuickFractionBtn('+0,5', () => _alterarQuantidade(0.5)),
                             ],
                           ),
                         ],
@@ -403,12 +502,26 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
                             onPressed: () {
+                              final qtdDigitada = _parseDecimal(_qtdController.text);
+                              final qtdFinal = qtdDigitada > 0 ? qtdDigitada : _quantidade;
+                              if (qtdFinal <= 0) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: const Text('Informe uma quantidade maior que zero.'),
+                                    backgroundColor: Colors.red[800],
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                                return;
+                              }
+                              final qtdArredondada = double.parse(qtdFinal.toStringAsFixed(3));
                               Navigator.pop(context, {
                                 'produto': codigo,
                                 'codigo': codigo,
                                 'nome': nome,
                                 'embalagem': embalagem,
-                                'quantidade': _quantidade,
+                                'quantidade': qtdArredondada,
+                                'estoque': estoque,
                                 'valor': _precoUnitario,
                                 'desconto': _valDesconto,
                                 'total': _total,

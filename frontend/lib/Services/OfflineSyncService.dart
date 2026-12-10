@@ -243,8 +243,27 @@ class OfflineSyncService {
             } catch (_) {}
           }
 
+          final localExistente = idxLocal >= 0 ? pedidosLocais[idxLocal] : null;
+          final obsRemota = (remota['observacao'] ?? '').toString().trim();
+          final prazoRemoto = (remota['prazo_entrega'] ?? '').toString().trim();
+          final formaRemota = (remota['forma_pagamento'] ?? '').toString().trim();
+          final tipoRemoto = (remota['tipo'] ?? '').toString().trim().toUpperCase();
+
+          final tipoFinal = tipoRemoto.isNotEmpty
+              ? tipoRemoto
+              : ((localExistente?['tipo'] ?? 'PEDIDO').toString());
+          final obsFinal = obsRemota.isNotEmpty
+              ? obsRemota
+              : ((localExistente?['observacao'] ?? '').toString());
+          final prazoFinal = prazoRemoto.isNotEmpty
+              ? prazoRemoto
+              : ((localExistente?['prazo_entrega'] ?? '').toString());
+          final formaFinal = formaRemota.isNotEmpty
+              ? formaRemota
+              : ((localExistente?['forma_pagamento'] ?? 'Boletos').toString());
+
           final pedidoMap = {
-            'id_local': idxLocal >= 0 ? pedidosLocais[idxLocal]['id_local'] : 'remoto_$codRemoto',
+            'id_local': localExistente != null ? localExistente['id_local'] : 'remoto_$codRemoto',
             'id_banco': codRemoto,
             'codigo': codRemoto,
             'cliente_nome': remota['cliente'] ?? 'CONSUMIDOR',
@@ -252,9 +271,12 @@ class OfflineSyncService {
             'data': remota['data'] ?? '',
             'hora': remota['hora'] ?? '',
             'total': double.tryParse((remota['valor'] ?? 0).toString()) ?? 0.0,
-            'forma_pagamento': remota['forma_pagamento'] ?? 'Boletos',
-            'tipo': 'PEDIDO',
-            'status': 'ABERTO',
+            'forma_pagamento': formaFinal,
+            'observacao': obsFinal,
+            'prazo_entrega': prazoFinal,
+            'tipo': tipoFinal,
+            'status': tipoFinal == 'ORCAMENTO' ? 'ORCAMENTO' : (localExistente?['status'] ?? 'ABERTO'),
+            'faturado': localExistente?['faturado'] ?? false,
             'sincronizado': true,
             'itens': itensRemotos,
           };
@@ -374,17 +396,20 @@ class OfflineSyncService {
     try {
       final service = VendaService();
       final payload = {
+        'codigo': pedido['id_banco'] ?? pedido['codigo'] ?? 0,
         'cli': pedido['cliente_codigo'] ?? 1,
         'cliente': pedido['cliente_nome'] ?? 'CONSUMIDOR',
         'fun': pedido['vendedor_codigo'] ?? 1,
         'valor': pedido['total'] ?? 0.0,
         'forma_pagamento': pedido['forma_pagamento'] ?? 'Boletos',
+        'prazo_entrega': pedido['prazo_entrega'] ?? '',
         'observacao': pedido['observacao'] ?? '',
         'tipo': pedido['tipo'] ?? 'PEDIDO',
         'itens': (pedido['itens'] as List? ?? []).map((it) {
           return {
             'produto': it['produto'] ?? it['codigo'] ?? 0,
             'nome': it['nome'] ?? '',
+            'embalagem': it['embalagem'] ?? 'UN',
             'quantidade': it['quantidade'] ?? 1.0,
             'valor': it['valor'] ?? 0.0,
             'desconto': it['desconto'] ?? 0.0,
@@ -400,7 +425,11 @@ class OfflineSyncService {
       if (codigoRetornado > 0) {
         pedido['id_banco'] = codigoRetornado;
         pedido['codigo'] = codigoRetornado;
-        pedido['status'] = 'ABERTO';
+        if (pedido['tipo'] == 'ORCAMENTO') {
+          pedido['status'] = 'ORCAMENTO';
+        } else if (pedido['faturado'] != true) {
+          pedido['status'] = 'ABERTO';
+        }
         return true;
       }
       return false;

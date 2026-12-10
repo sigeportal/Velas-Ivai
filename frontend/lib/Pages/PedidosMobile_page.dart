@@ -8,6 +8,7 @@ import 'package:pdv_portal/Pages/PedidoEditor_page.dart';
 import 'package:pdv_portal/Pages/ReimpressaoCupom_page.dart';
 import 'package:pdv_portal/Models/itens_model.dart';
 import 'package:pdv_portal/Services/VendaService.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 class PedidosMobilePage extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
@@ -110,8 +111,23 @@ class _PedidosMobilePageState extends State<PedidosMobilePage> {
         final detalhe = await VendaService().buscarVendaSalva(codRemoto);
         if (detalhe.containsKey('itens') && (detalhe['itens'] as List).isNotEmpty) {
           pedido['itens'] = detalhe['itens'];
-          await _syncService.salvarPedidoLocal(pedido);
         }
+        if ((pedido['observacao'] ?? '').toString().trim().isEmpty &&
+            (detalhe['observacao'] ?? '').toString().trim().isNotEmpty) {
+          pedido['observacao'] = detalhe['observacao'];
+        }
+        if ((pedido['forma_pagamento'] ?? '').toString().trim().isEmpty &&
+            (detalhe['forma_pagamento'] ?? '').toString().trim().isNotEmpty) {
+          pedido['forma_pagamento'] = detalhe['forma_pagamento'];
+        }
+        if ((pedido['prazo_entrega'] ?? '').toString().trim().isEmpty &&
+            (detalhe['prazo_entrega'] ?? '').toString().trim().isNotEmpty) {
+          pedido['prazo_entrega'] = detalhe['prazo_entrega'];
+        }
+        if ((detalhe['tipo'] ?? '').toString().trim().isNotEmpty) {
+          pedido['tipo'] = detalhe['tipo'];
+        }
+        await _syncService.salvarPedidoLocal(pedido);
       } catch (_) {}
     }
 
@@ -130,19 +146,29 @@ class _PedidosMobilePageState extends State<PedidosMobilePage> {
     final total = double.tryParse((pedido['total'] ?? 0.0).toString()) ?? 0.0;
     final isOrc = pedido['tipo'] == 'ORCAMENTO';
     final numero = pedido['id_banco'] ?? pedido['id_local'];
+    final formaPgto = (pedido['forma_pagamento'] ?? '').toString().trim();
+    final prazo = (pedido['prazo_entrega'] ?? '').toString().trim();
+    final obs = (pedido['observacao'] ?? '').toString().trim();
 
     final itensTexto = (pedido['itens'] as List? ?? []).map((it) {
       final n = it['nome'] ?? '';
-      final q = it['quantidade'] ?? 1;
+      final q = double.tryParse((it['quantidade'] ?? 1.0).toString()) ?? 1.0;
       final v = double.tryParse((it['valor'] ?? 0.0).toString()) ?? 0.0;
-      return '• $n (${q}x) - ${_money.format(v)}';
+      return '• $n (${formatarQuantidade(q)}x) - ${_money.format(v)}';
     }).join('\n');
+
+    final extras = <String>[
+      if (formaPgto.isNotEmpty) 'Forma de Pagamento: $formaPgto',
+      if (prazo.isNotEmpty) 'Prazo de Entrega: $prazo',
+      if (obs.isNotEmpty) 'Observação: $obs',
+    ].join('\n');
 
     final msg = Uri.encodeComponent(
       '*${isOrc ? "ORÇAMENTO" : "PEDIDO"} DE VENDA #$numero*\n'
       'Cliente: $cliente\n'
       'Data: ${pedido['data'] ?? ""} ${pedido['hora'] ?? ""}\n\n'
       '*Itens:*\n$itensTexto\n\n'
+      '${extras.isNotEmpty ? "$extras\n\n" : ""}'
       '*Total: ${_money.format(total)}*\n\n'
       'Obrigado pela preferência!',
     );
@@ -167,6 +193,7 @@ class _PedidosMobilePageState extends State<PedidosMobilePage> {
       return Itens(
         produto: it['produto'] ?? it['codigo'] ?? 0,
         nome: it['nome'] ?? '',
+        embalagem: (it['embalagem'] ?? 'UN').toString(),
         quantidade: qtd,
         valor: val,
         desconto: double.tryParse((it['desconto'] ?? 0.0).toString()) ?? 0.0,
@@ -175,6 +202,9 @@ class _PedidosMobilePageState extends State<PedidosMobilePage> {
 
     final total = double.tryParse((pedido['total'] ?? 0.0).toString()) ?? 0.0;
     final numero = int.tryParse('${pedido['id_banco'] ?? pedido['codigo'] ?? 1}') ?? 1;
+    final formaPgto = (pedido['forma_pagamento'] ?? '').toString().trim();
+    final obs = (pedido['observacao'] ?? '').toString().trim();
+    final prazo = (pedido['prazo_entrega'] ?? '').toString().trim();
 
     Navigator.push(
       context,
@@ -185,6 +215,13 @@ class _PedidosMobilePageState extends State<PedidosMobilePage> {
           totalValue: total,
           nomeCliente: pedido['cliente_nome'],
           cpfCliente: pedido['cliente_cpf'],
+          pagamentos: formaPgto.isNotEmpty
+              ? [
+                  {'tipo': formaPgto, 'valor': total}
+                ]
+              : null,
+          observacao: obs.isNotEmpty ? obs : null,
+          prazoEntrega: prazo.isNotEmpty ? prazo : null,
           isOrcamento: pedido['tipo'] == 'ORCAMENTO',
         ),
       ),

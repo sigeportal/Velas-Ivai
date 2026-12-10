@@ -1,4 +1,4 @@
-unit UnitVendas.Controller;
+Ôªøunit UnitVendas.Controller;
 
 interface
 uses
@@ -39,6 +39,7 @@ uses
 
 var
   VendaPostLock: TObject;
+  ColunasPedidosVerificadas: Boolean = False;
 
 function JsonInt(AJson: TJSONObject; const AName: string; ADefault: Integer): Integer;
 begin
@@ -59,6 +60,59 @@ begin
   Result := ADefault;
   if Assigned(AJson) then
     AJson.TryGetValue<string>(AName, Result);
+end;
+
+procedure GarantirColunasExtrasPedidos;
+const
+  Colunas: array[0..3] of string = (
+    'PED_OBS',
+    'PED_FORMA_PGTO',
+    'PED_PRAZO_ENTREGA',
+    'PED_SUBTIPO'
+  );
+  Tipos: array[0..3] of string = (
+    'VARCHAR(500)',
+    'VARCHAR(100)',
+    'VARCHAR(100)',
+    'VARCHAR(20)'
+  );
+var
+  Query: iQuery;
+  i: Integer;
+begin
+  if ColunasPedidosVerificadas then
+    Exit;
+
+  TMonitor.Enter(VendaPostLock);
+  try
+    if ColunasPedidosVerificadas then
+      Exit;
+
+    Query := TDatabase.Query;
+    for i := Low(Colunas) to High(Colunas) do
+    begin
+      try
+        Query.Clear;
+        Query.Add('SELECT 1 FROM RDB$RELATION_FIELDS');
+        Query.Add('WHERE TRIM(RDB$RELATION_NAME) = ''PEDIDOS''');
+        Query.Add('  AND TRIM(RDB$FIELD_NAME) = :CAMPO');
+        Query.AddParam('CAMPO', Colunas[i]);
+        Query.Open;
+
+        if Query.DataSet.IsEmpty then
+        begin
+          Query.Clear;
+          Query.Add(Format('ALTER TABLE PEDIDOS ADD %s %s', [Colunas[i], Tipos[i]]));
+          Query.ExecSQL;
+        end;
+      except
+        // Ignora caso a coluna j√° exista ou haja restri√ß√£o de DDL
+      end;
+    end;
+    ColunasPedidosVerificadas := True;
+  finally
+    TMonitor.Exit(VendaPostLock);
+  end;
 end;
 class procedure TVendasController.Delete(Req: THorseRequest; Res: THorseResponse);
 var Vendas: TVendas;
@@ -104,13 +158,13 @@ begin
     else
       SQLBase := 'SELECT DISTINCT VEN_CODIGO FROM VENDAS';
 
-    // Monta filtros din‚micos
+    // Monta filtros din√¢micos
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
     	ParamName := QueryParams.ToUpper;
       ParamValue := Req.Query.Items[ParamName].Replace('''', '');
 
-      // Ignora par‚metros de controle como "total"
+      // Ignora par√¢metros de controle como "total"
       if ParamName = 'TOTAL' then
         Continue;
 
@@ -169,6 +223,7 @@ var
   Obj: TJSONObject;
   Fun: Integer;
 begin
+  GarantirColunasExtrasPedidos;
   Fun := 0;
   if Req.Query.ContainsKey('fun') then
     Fun := Req.Query.Items['fun'].ToInteger;
@@ -177,6 +232,10 @@ begin
   Query := TDatabase.Query;
   Query.Clear;
   Query.Add('SELECT P.PED_CODIGO, P.PED_DATA, P.PED_CLI, P.PED_VALOR, P.PED_FUN, P.PED_TIPO,');
+  Query.Add('       COALESCE(P.PED_OBS, '''') PED_OBS,');
+  Query.Add('       COALESCE(P.PED_FORMA_PGTO, '''') PED_FORMA_PGTO,');
+  Query.Add('       COALESCE(P.PED_PRAZO_ENTREGA, '''') PED_PRAZO_ENTREGA,');
+  Query.Add('       COALESCE(P.PED_SUBTIPO, ''PEDIDO'') PED_SUBTIPO,');
   Query.Add('       COALESCE(C.CLI_NOME, '''') CLI_NOME, COUNT(PE.PE_CODIGO) ITENS');
   Query.Add('FROM PEDIDOS P');
   Query.Add('LEFT JOIN CLIENTES C ON C.CLI_CODIGO = P.PED_CLI');
@@ -187,7 +246,7 @@ begin
     Query.Add('AND P.PED_FUN = :FUN');
     Query.AddParam('FUN', Fun);
   end;
-  Query.Add('GROUP BY P.PED_CODIGO, P.PED_DATA, P.PED_CLI, P.PED_VALOR, P.PED_FUN, P.PED_TIPO, C.CLI_NOME');
+  Query.Add('GROUP BY P.PED_CODIGO, P.PED_DATA, P.PED_CLI, P.PED_VALOR, P.PED_FUN, P.PED_TIPO, P.PED_OBS, P.PED_FORMA_PGTO, P.PED_PRAZO_ENTREGA, P.PED_SUBTIPO, C.CLI_NOME');
   Query.Add('ORDER BY P.PED_CODIGO DESC');
   Query.Open;
 
@@ -200,6 +259,10 @@ begin
     Obj.AddPair('cliente', Query.DataSet.FieldByName('CLI_NOME').AsString);
     Obj.AddPair('valor', TJSONNumber.Create(Query.DataSet.FieldByName('PED_VALOR').AsCurrency));
     Obj.AddPair('fun', TJSONNumber.Create(Query.DataSet.FieldByName('PED_FUN').AsInteger));
+    Obj.AddPair('observacao', Query.DataSet.FieldByName('PED_OBS').AsString);
+    Obj.AddPair('forma_pagamento', Query.DataSet.FieldByName('PED_FORMA_PGTO').AsString);
+    Obj.AddPair('prazo_entrega', Query.DataSet.FieldByName('PED_PRAZO_ENTREGA').AsString);
+    Obj.AddPair('tipo', Query.DataSet.FieldByName('PED_SUBTIPO').AsString);
     Obj.AddPair('itensQuantidade', TJSONNumber.Create(Query.DataSet.FieldByName('ITENS').AsInteger));
     Lista.AddElement(Obj);
     Query.DataSet.Next;
@@ -214,51 +277,117 @@ var
   Body, ItemObj: TJSONObject;
   ItensValue: TJSONValue;
   Itens: TJSONArray;
-  PedidoCodigo, i: Integer;
-  ValorTotal, QuantidadeItem, ValorItem: Double;
+  PedidoCodigo, CodigoExistente, i: Integer;
+  ValorTotal, QuantidadeItem, ValorUnit, ValorBruto, DescontoItem, ValorLiquido: Double;
+  Observacao, FormaPgto, PrazoEntrega, SubTipo, EmbalagemItem: string;
+  ExisteRegistro: Boolean;
 begin
   if Req.Body.Trim.IsEmpty then
-    raise Exception.Create('Dados da venda n„o informados.');
+    raise Exception.Create('Dados da venda n√£o informados.');
+
+  GarantirColunasExtrasPedidos;
 
   Body := TJSONObject.ParseJSONValue(Req.Body) as TJSONObject;
   if not Assigned(Body) then
-    raise Exception.Create('JSON inv·lido para salvar venda.');
+    raise Exception.Create('JSON inv√°lido para salvar venda.');
   try
     ItensValue := Body.GetValue('itens');
     if not (ItensValue is TJSONArray) then
-      raise Exception.Create('A venda n„o possui itens para salvar.');
+      raise Exception.Create('A venda n√£o possui itens para salvar.');
     Itens := TJSONArray(ItensValue);
-    //if Itens.Count = 0 then
-    //  raise Exception.Create('A venda n„o possui itens para salvar.');
 
     ValorTotal := JsonFloat(Body, 'valor', 0);
+    CodigoExistente := JsonInt(Body, 'codigo', 0);
+    Observacao := Copy(Trim(JsonString(Body, 'observacao', '')), 1, 500);
+    FormaPgto := Copy(Trim(JsonString(Body, 'forma_pagamento', '')), 1, 100);
+    PrazoEntrega := Copy(Trim(JsonString(Body, 'prazo_entrega', '')), 1, 100);
+    SubTipo := UpperCase(Copy(Trim(JsonString(Body, 'tipo', 'PEDIDO')), 1, 20));
+    if SubTipo.IsEmpty then
+      SubTipo := 'PEDIDO';
+
     Query := TDatabase.Query;
-    Query.Clear;
-    Query.Add('INSERT INTO PEDIDOS (PED_CODIGO, PED_DATA, PED_CLI, PED_VALOR, PED_FUN, PED_TIPO)');
-    Query.Add('VALUES (GEN_ID(GEN_PED, 1), :DATA, :CLI, :VALOR, :FUN, ''Confirmar'') RETURNING PED_CODIGO');
-    Query.AddParam('DATA', Date);
-    Query.AddParam('CLI', JsonInt(Body, 'cli', 1));
-    Query.AddParam('VALOR', ValorTotal);
-    Query.AddParam('FUN', JsonInt(Body, 'fun', 0));
-    Query.Open;
-    PedidoCodigo := Query.DataSet.FieldByName('PED_CODIGO').AsInteger;
+    ExisteRegistro := False;
+    if CodigoExistente > 0 then
+    begin
+      Query.Clear;
+      Query.Add('SELECT PED_CODIGO FROM PEDIDOS WHERE PED_CODIGO = :CODIGO AND PED_TIPO = ''Confirmar''');
+      Query.AddParam('CODIGO', CodigoExistente);
+      Query.Open;
+      ExisteRegistro := not Query.DataSet.IsEmpty;
+    end;
+
+    if ExisteRegistro then
+    begin
+      PedidoCodigo := CodigoExistente;
+      Query.Clear;
+      Query.Add('UPDATE PEDIDOS SET');
+      Query.Add('  PED_CLI = :CLI, PED_VALOR = :VALOR, PED_FUN = :FUN,');
+      Query.Add('  PED_OBS = :OBS, PED_FORMA_PGTO = :FORMA_PGTO,');
+      Query.Add('  PED_PRAZO_ENTREGA = :PRAZO, PED_SUBTIPO = :SUBTIPO');
+      Query.Add('WHERE PED_CODIGO = :CODIGO');
+      Query.AddParam('CLI', JsonInt(Body, 'cli', 1));
+      Query.AddParam('VALOR', ValorTotal);
+      Query.AddParam('FUN', JsonInt(Body, 'fun', 0));
+      Query.AddParam('OBS', Observacao);
+      Query.AddParam('FORMA_PGTO', FormaPgto);
+      Query.AddParam('PRAZO', PrazoEntrega);
+      Query.AddParam('SUBTIPO', SubTipo);
+      Query.AddParam('CODIGO', PedidoCodigo);
+      Query.ExecSQL;
+
+      Query.Clear;
+      Query.Add('DELETE FROM PED_EST WHERE PE_PED = :PED');
+      Query.AddParam('PED', PedidoCodigo);
+      Query.ExecSQL;
+    end
+    else
+    begin
+      Query.Clear;
+      Query.Add('INSERT INTO PEDIDOS (PED_CODIGO, PED_DATA, PED_CLI, PED_VALOR, PED_FUN, PED_TIPO, PED_OBS, PED_FORMA_PGTO, PED_PRAZO_ENTREGA, PED_SUBTIPO)');
+      Query.Add('VALUES (GEN_ID(GEN_PED, 1), :DATA, :CLI, :VALOR, :FUN, ''Confirmar'', :OBS, :FORMA_PGTO, :PRAZO, :SUBTIPO) RETURNING PED_CODIGO');
+      Query.AddParam('DATA', Date);
+      Query.AddParam('CLI', JsonInt(Body, 'cli', 1));
+      Query.AddParam('VALOR', ValorTotal);
+      Query.AddParam('FUN', JsonInt(Body, 'fun', 0));
+      Query.AddParam('OBS', Observacao);
+      Query.AddParam('FORMA_PGTO', FormaPgto);
+      Query.AddParam('PRAZO', PrazoEntrega);
+      Query.AddParam('SUBTIPO', SubTipo);
+      Query.Open;
+      PedidoCodigo := Query.DataSet.FieldByName('PED_CODIGO').AsInteger;
+    end;
 
     for i := 0 to Itens.Count - 1 do
     begin
       ItemObj := Itens.Items[i] as TJSONObject;
       QuantidadeItem := JsonFloat(ItemObj, 'quantidade', 1);
-      ValorItem := JsonFloat(ItemObj, 'valor', 0) * QuantidadeItem;
+      ValorUnit := JsonFloat(ItemObj, 'valor', 0);
+      DescontoItem := JsonFloat(ItemObj, 'desconto', 0);
+      EmbalagemItem := Copy(Trim(JsonString(ItemObj, 'embalagem', 'UN')), 1, 10);
+      if EmbalagemItem.IsEmpty then
+        EmbalagemItem := 'UN';
+      ValorBruto := ValorUnit * QuantidadeItem;
+      ValorLiquido := ValorBruto - DescontoItem;
+      if ValorLiquido < 0 then
+        ValorLiquido := 0;
+
       Query.Clear;
       Query.Add('INSERT INTO PED_EST (PE_CODIGO, PE_QUANTIDADE, PE_PRO, PE_VALOR, PE_NOME,');
       Query.Add('PE_VALORL, PE_VALORR, PE_PED, PE_LUCRO, PE_VALORC, PE_VALORCM,');
       Query.Add('PE_VALORM, PE_LIQUIDO, PE_VALOR2, PE_ALIQUOTA, PE_GTIN, PE_EMBALAGEM,');
       Query.Add('PE_VALORB, PE_DESCONTO, PE_VARIACAO, PE_VALOR_PARTIDA, PE_SEMENTE_TRATADA)');
-      Query.Add('VALUES (GEN_ID(GEN_PE, 1), :QUANTIDADE, :PRO, :VALOR, :NOME, 0, :VALOR, :PED, 0, 0, 0, 0, 0, :VALOR, 0, '''', '''', :VALOR, 0, 0, 0, ''N'')');
+      Query.Add('VALUES (GEN_ID(GEN_PE, 1), :QUANTIDADE, :PRO, :VALOR, :NOME, 0, :VALORR, :PED, 0, 0, 0, 0, :LIQUIDO, :VALOR2, 0, '''', :EMBALAGEM, :VALORB, :DESCONTO, 0, 0, ''N'')');
       Query.AddParam('QUANTIDADE', QuantidadeItem);
       Query.AddParam('PRO', JsonInt(ItemObj, 'produto', 0));
-      Query.AddParam('VALOR', ValorItem);
+      Query.AddParam('VALOR', ValorBruto);
       Query.AddParam('NOME', Copy(JsonString(ItemObj, 'nome', ''), 1, 200));
+      Query.AddParam('VALORR', ValorLiquido);
       Query.AddParam('PED', PedidoCodigo);
+      Query.AddParam('LIQUIDO', ValorLiquido);
+      Query.AddParam('VALOR2', ValorBruto);
+      Query.AddParam('EMBALAGEM', EmbalagemItem);
+      Query.AddParam('VALORB', ValorBruto);
+      Query.AddParam('DESCONTO', DescontoItem);
       Query.ExecSQL;
     end;
 
@@ -278,17 +407,23 @@ var
   Itens: TJSONArray;
   Codigo: Integer;
 begin
+  GarantirColunasExtrasPedidos;
   Codigo := Req.Params.Items['id'].ToInteger;
   Query := TDatabase.Query;
   Query.Clear;
-  Query.Add('SELECT P.PED_CODIGO, P.PED_DATA, P.PED_CLI, P.PED_VALOR, P.PED_FUN, COALESCE(C.CLI_NOME, '''') CLI_NOME');
+  Query.Add('SELECT P.PED_CODIGO, P.PED_DATA, P.PED_CLI, P.PED_VALOR, P.PED_FUN,');
+  Query.Add('       COALESCE(P.PED_OBS, '''') PED_OBS,');
+  Query.Add('       COALESCE(P.PED_FORMA_PGTO, '''') PED_FORMA_PGTO,');
+  Query.Add('       COALESCE(P.PED_PRAZO_ENTREGA, '''') PED_PRAZO_ENTREGA,');
+  Query.Add('       COALESCE(P.PED_SUBTIPO, ''PEDIDO'') PED_SUBTIPO,');
+  Query.Add('       COALESCE(C.CLI_NOME, '''') CLI_NOME');
   Query.Add('FROM PEDIDOS P LEFT JOIN CLIENTES C ON C.CLI_CODIGO = P.PED_CLI');
   Query.Add('WHERE P.PED_CODIGO = :CODIGO AND P.PED_TIPO = ''Confirmar''');
   Query.AddParam('CODIGO', Codigo);
   Query.Open;
   if Query.DataSet.IsEmpty then
   begin
-    Res.Status(THTTPStatus.NotFound).Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Venda salva n„o encontrada.'));
+    Res.Status(THTTPStatus.NotFound).Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Venda salva n√£o encontrada.'));
     Exit;
   end;
 
@@ -299,11 +434,17 @@ begin
   Pedido.AddPair('cliente', Query.DataSet.FieldByName('CLI_NOME').AsString);
   Pedido.AddPair('valor', TJSONNumber.Create(Query.DataSet.FieldByName('PED_VALOR').AsCurrency));
   Pedido.AddPair('fun', TJSONNumber.Create(Query.DataSet.FieldByName('PED_FUN').AsInteger));
+  Pedido.AddPair('observacao', Query.DataSet.FieldByName('PED_OBS').AsString);
+  Pedido.AddPair('forma_pagamento', Query.DataSet.FieldByName('PED_FORMA_PGTO').AsString);
+  Pedido.AddPair('prazo_entrega', Query.DataSet.FieldByName('PED_PRAZO_ENTREGA').AsString);
+  Pedido.AddPair('tipo', Query.DataSet.FieldByName('PED_SUBTIPO').AsString);
 
   Itens := TJSONArray.Create;
   ItensQuery := TDatabase.Query;
   ItensQuery.Clear;
   ItensQuery.Add('SELECT PE.PE_CODIGO, PE.PE_PRO, PE.PE_QUANTIDADE, PE.PE_VALOR,');
+  ItensQuery.Add('COALESCE(PE.PE_DESCONTO, 0) PE_DESCONTO,');
+  ItensQuery.Add('CASE WHEN COALESCE(PE.PE_EMBALAGEM, '''') = '''' THEN COALESCE(P.PRO_EMBALAGEM, ''UN'') ELSE PE.PE_EMBALAGEM END PE_EMBALAGEM,');
   ItensQuery.Add('CASE WHEN COALESCE(PE.PE_QUANTIDADE, 0) = 0 THEN PE.PE_VALOR ELSE PE.PE_VALOR / PE.PE_QUANTIDADE END PE_VALOR_UNIT,');
   ItensQuery.Add('PE.PE_NOME, COALESCE(P.PRO_GRU, 0) PRO_GRU, COALESCE(P.PRO_BALANCA, ''N'') PRO_BALANCA');
   ItensQuery.Add('FROM PED_EST PE LEFT JOIN PRODUTOS P ON P.PRO_CODIGO = PE.PE_PRO');
@@ -317,6 +458,8 @@ begin
     Item.AddPair('produto', TJSONNumber.Create(ItensQuery.DataSet.FieldByName('PE_PRO').AsInteger));
     Item.AddPair('quantidade', TJSONNumber.Create(ItensQuery.DataSet.FieldByName('PE_QUANTIDADE').AsFloat));
     Item.AddPair('valor', TJSONNumber.Create(ItensQuery.DataSet.FieldByName('PE_VALOR_UNIT').AsCurrency));
+    Item.AddPair('desconto', TJSONNumber.Create(ItensQuery.DataSet.FieldByName('PE_DESCONTO').AsCurrency));
+    Item.AddPair('embalagem', ItensQuery.DataSet.FieldByName('PE_EMBALAGEM').AsString);
     Item.AddPair('nome', ItensQuery.DataSet.FieldByName('PE_NOME').AsString);
     Item.AddPair('codGrupo', TJSONNumber.Create(ItensQuery.DataSet.FieldByName('PRO_GRU').AsInteger));
     Item.AddPair('grade', TJSONNumber.Create(0));
@@ -482,7 +625,7 @@ initialization
   .Path('vendas')
       .Tag('Vendas')
       .GET('Lista Todos(as)', 'Lista todos(as) os(as) Vendass')
-        .AddResponse(200, 'OperaÁ„o bem Sucedida')
+        .AddResponse(200, 'Opera√ß√£o bem Sucedida')
           .Schema(TVendasResponse)
           .IsArray(True)
         .&End
@@ -523,10 +666,10 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(200, 'OperaÁ„o bem Sucedida')
+        .AddResponse(200, 'Opera√ß√£o bem Sucedida')
           .Schema(TVendas)
         .&End
-        .AddResponse(404, 'Vendas n„o encontrado(a)').&End
+        .AddResponse(404, 'Vendas n√£o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End
@@ -537,7 +680,7 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(404, 'Vendas n„o encontrado(a)').&End
+        .AddResponse(404, 'Vendas n√£o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End

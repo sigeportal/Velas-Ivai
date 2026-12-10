@@ -11,6 +11,7 @@ import 'package:pdv_portal/Services/EstoqueService.dart';
 import 'package:pdv_portal/Services/ProdutosService.dart';
 import 'package:pdv_portal/Pages/RelatorioComparativoEstoque_page.dart';
 import 'package:pdv_portal/Components/AuthPermissionDialog.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 class EstoquePage extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
@@ -27,7 +28,13 @@ class _EstoquePageState extends State<EstoquePage> {
       NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   final ProdutosService _produtosService = ProdutosService();
 
+  static const int _pageSize = 30;
+  final ScrollController _scrollController = ScrollController();
+
   bool _carregando = false;
+  bool _carregandoMais = false;
+  bool _temMais = true;
+  int _currentPage = 1;
   List<EstoqueItem> _itens = <EstoqueItem>[];
   String _filtroEstoque = 'todos';
   Timer? _buscaDebounce;
@@ -46,63 +53,109 @@ class _EstoquePageState extends State<EstoquePage> {
   void initState() {
     super.initState();
     _carregar();
+    _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
     _buscaDebounce?.cancel();
     _buscaController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
-  Future<void> _carregar() async {
-    _searchToken++;
-    final currentToken = _searchToken;
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 250) {
+      if (!_carregando && !_carregandoMais && _temMais) {
+        _carregar(isLoadMore: true);
+      }
+    }
+  }
 
-    if (mounted) setState(() => _carregando = true);
+  Future<void> _carregar({bool isLoadMore = false}) async {
+    if (isLoadMore) {
+      if (_carregando || _carregandoMais || !_temMais) return;
+      if (mounted) setState(() => _carregandoMais = true);
+      _currentPage++;
+    } else {
+      _searchToken++;
+      _currentPage = 1;
+      _temMais = true;
+      if (mounted) {
+        setState(() {
+          _carregando = true;
+          _carregandoMais = false;
+        });
+      }
+    }
+
+    final currentToken = _searchToken;
     try {
       final busca = _buscaController.text.trim();
 
-      // Utiliza diretamente a mesma busca de produtos do PDV (/v1/produtos)
-      final prods =
-          await _produtosService.fetchProdutos(busca: busca, limit: 10);
+      final prods = await _produtosService.fetchProdutos(
+        busca: busca,
+        page: _currentPage,
+        limit: _pageSize,
+        filtroEstoque: _filtroEstoque,
+      );
 
-      final itens = prods.map((p) {
+      final novos = prods.map((p) {
         return EstoqueItem(
           codigo: p.codigo,
           nome: p.nome,
           quantidade: p.quantidade,
           valor: p.valor,
           estado: p.estado,
+          estoqueMinimo: p.quantidadem > 0 ? p.quantidadem : 5.0,
         );
       }).toList();
 
       if (!mounted || currentToken != _searchToken) return;
-      setState(() => _itens = itens);
+      setState(() {
+        if (isLoadMore) {
+          final existentes = _itens.map((e) => e.codigo).toSet();
+          for (final item in novos) {
+            if (!existentes.contains(item.codigo)) {
+              _itens.add(item);
+            }
+          }
+        } else {
+          _itens = novos;
+        }
+        _temMais = novos.length >= _pageSize;
+      });
+
+      if (!isLoadMore && _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
     } catch (e) {
       if (!mounted || currentToken != _searchToken) return;
+      if (isLoadMore && _currentPage > 1) _currentPage--;
       _erro(e.toString());
     } finally {
       if (mounted && currentToken == _searchToken) {
-        setState(() => _carregando = false);
+        setState(() {
+          _carregando = false;
+          _carregandoMais = false;
+        });
       }
     }
   }
 
   void _onBuscaChanged(String texto) {
+    setState(() {});
     _buscaDebounce?.cancel();
-    _buscaDebounce = Timer(const Duration(milliseconds: 600), () {
-      final termo = _buscaController.text.trim();
-      if (termo.isNotEmpty) {
-        _carregar();
-      } else {
-        _carregar();
-      }
+    _buscaDebounce = Timer(const Duration(milliseconds: 500), () {
+      _carregar();
     });
   }
 
   void _limparBusca() {
     _buscaController.clear();
+    setState(() {});
     _carregar();
   }
 
@@ -578,16 +631,7 @@ class _EstoquePageState extends State<EstoquePage> {
       return Center(child: CircularProgressIndicator(color: primaryColor));
     }
 
-    List<EstoqueItem> itensExibidos = _itens;
-    if (_filtroEstoque == 'quase_acabando') {
-      itensExibidos = _itens
-          .where((i) =>
-              i.quantidade > 0 &&
-              i.quantidade <= (i.estoqueMinimo > 0 ? i.estoqueMinimo : 5))
-          .toList();
-    } else if (_filtroEstoque == 'sem_estoque') {
-      itensExibidos = _itens.where((i) => i.quantidade <= 0).toList();
-    }
+    final itensExibidos = _itens;
 
     if (itensExibidos.isEmpty) {
       return Center(
@@ -606,13 +650,39 @@ class _EstoquePageState extends State<EstoquePage> {
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 80),
-      itemCount: itensExibidos.length,
-      itemBuilder: (_, index) {
-        final item = itensExibidos[index];
-        final qtdAtual = item.quantidade;
-        final semEstoque = qtdAtual <= 0;
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      radius: const Radius.circular(8),
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.only(bottom: 80),
+        itemCount: itensExibidos.length + (_temMais ? 1 : 0),
+        itemBuilder: (_, index) {
+          if (index == itensExibidos.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Center(
+                child: _carregandoMais
+                    ? CircularProgressIndicator(color: primaryColor)
+                    : TextButton.icon(
+                        onPressed: () => _carregar(isLoadMore: true),
+                        icon: Icon(Icons.expand_more_rounded, color: primaryColor),
+                        label: Text(
+                          'Carregar mais produtos',
+                          style: TextStyle(
+                            color: primaryColor,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+              ),
+            );
+          }
+
+          final item = itensExibidos[index];
+          final qtdAtual = item.quantidade;
+          final semEstoque = qtdAtual <= 0;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -655,7 +725,7 @@ class _EstoquePageState extends State<EstoquePage> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                qtdAtual.toStringAsFixed(0),
+                                formatarQuantidade(qtdAtual),
                                 style: TextStyle(
                                   color: semEstoque ? Colors.red.shade800 : Colors.green.shade800,
                                   fontWeight: FontWeight.w900,
@@ -820,7 +890,7 @@ class _EstoquePageState extends State<EstoquePage> {
                             width: 1.5),
                       ),
                       child: Text(
-                        qtdAtual.toStringAsFixed(0),
+                        formatarQuantidade(qtdAtual),
                         style: TextStyle(
                           color: semEstoque
                               ? Colors.red.shade800
@@ -877,6 +947,7 @@ class _EstoquePageState extends State<EstoquePage> {
           },
         );
       },
+      ),
     );
   }
 
@@ -948,7 +1019,7 @@ class _EstoquePageState extends State<EstoquePage> {
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search,
                         color: Colors.black87, size: 28),
-                    hintText: 'Buscar por nome ou código...',
+                    hintText: 'Buscar por nome, palavras-chave, código ou referência...',
                     hintStyle: TextStyle(
                         color: Colors.grey.shade500,
                         fontWeight: FontWeight.normal),
@@ -987,8 +1058,10 @@ class _EstoquePageState extends State<EstoquePage> {
                           color: _filtroEstoque == 'todos'
                               ? Colors.white
                               : Colors.black87),
-                      onSelected: (_) =>
-                          setState(() => _filtroEstoque = 'todos'),
+                      onSelected: (_) {
+                        setState(() => _filtroEstoque = 'todos');
+                        _carregar();
+                      },
                     ),
                     const SizedBox(width: 8),
                     ChoiceChip(
@@ -1000,8 +1073,10 @@ class _EstoquePageState extends State<EstoquePage> {
                           color: _filtroEstoque == 'quase_acabando'
                               ? Colors.white
                               : Colors.black87),
-                      onSelected: (_) =>
-                          setState(() => _filtroEstoque = 'quase_acabando'),
+                      onSelected: (_) {
+                        setState(() => _filtroEstoque = 'quase_acabando');
+                        _carregar();
+                      },
                     ),
                     const SizedBox(width: 8),
                     ChoiceChip(
@@ -1013,8 +1088,10 @@ class _EstoquePageState extends State<EstoquePage> {
                           color: _filtroEstoque == 'sem_estoque'
                               ? Colors.white
                               : Colors.black87),
-                      onSelected: (_) =>
-                          setState(() => _filtroEstoque = 'sem_estoque'),
+                      onSelected: (_) {
+                        setState(() => _filtroEstoque = 'sem_estoque');
+                        _carregar();
+                      },
                     ),
                   ],
                 ),

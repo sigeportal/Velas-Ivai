@@ -1,4 +1,4 @@
-unit Produtos.Controller;
+﻿unit Produtos.Controller;
 
 interface
 
@@ -43,19 +43,56 @@ uses
   UnitDatabase,
   UnitProdutos.Model, UnitGrades.Model, UnitConstants;
 
+function RemoverAcentosUpper(const ATexto: string): string;
+const
+  ComAcento = 'áàâãäéèêëíìîïóòôõöúùûüçÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ';
+  SemAcento = 'aaaaaeeeeiiiiooooouuuucAAAAAEEEEIIIIOOOOOUUUUC';
+var
+  i, p: Integer;
+  c: Char;
+begin
+  Result := '';
+  for i := 1 to Length(ATexto) do
+  begin
+    c := ATexto[i];
+    p := Pos(c, ComAcento);
+    if p > 0 then
+      Result := Result + SemAcento[p]
+    else
+      Result := Result + c;
+  end;
+  Result := UpperCase(Result);
+end;
+
+function SqlCampoSemAcento(const AColuna: string): string;
+const
+  Origem  = 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇáàâãäéèêëíìîïóòôõöúùûüç';
+  Destino = 'AAAAAEEEEIIIIOOOOOUUUUCAAAAAEEEEIIIIOOOOOUUUUC';
+var
+  i: Integer;
+begin
+  Result := 'UPPER(COALESCE(' + AColuna + ', ''''))';
+  for i := 1 to Length(Origem) do
+    Result := Format('REPLACE(%s, ''%s'', ''%s'')', [Result, Origem[i], Destino[i]]);
+end;
+
 class procedure TProdutosController.Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
   Query    : iQuery;
   Categoria: integer;
+  Grupo    : integer;
   Busca: string;
+  FiltroEstoque: string;
   aJson    : TJSONArray;
   oJson    : TJSONObject;
-  grupo: Integer;
   Grades: TGrades;
   Produto: TProdutos;
-  Filtros: TStringList;
-  ParamName, ParamValue, QueryParams: string;
-  i: Integer;
+  Condicoes: TStringList;
+  ParamNomes, ParamValores: TStringList;
+  Tokens: TArray<string>;
+  Token, TermoLimpo, LikeTermo, LikeBruto, Pfx: string;
+  CampoTextoSQL: string;
+  i, TokenIdx, CodExato: Integer;
   Limite: Integer;
   Pagina: Integer;
   Pular: Integer;
@@ -67,15 +104,17 @@ begin
   finally
     Grades.DisposeOf;
   end;
-  Filtros := TStringList.Create;
+  Condicoes := TStringList.Create;
+  ParamNomes := TStringList.Create;
+  ParamValores := TStringList.Create;
   try
     Limite := 10;
     Pagina := 1;
     
     if Req.Query.ContainsKey('limit') then
-      Limite := Req.Query.Items['limit'].ToInteger();
+      Limite := StrToIntDef(Req.Query.Items['limit'], 10);
     if Req.Query.ContainsKey('page') then
-      Pagina := Req.Query.Items['page'].ToInteger();
+      Pagina := StrToIntDef(Req.Query.Items['page'], 1);
     
     if Pagina < 1 then
       Pagina := 1;
@@ -84,7 +123,12 @@ begin
     Query := TDatabase.Query;
     aJson := TJSONArray.Create;
     Query.Clear;
-    Busca := Trim(Req.Query.Items['busca']);
+    Busca := '';
+    if Req.Query.ContainsKey('busca') then
+      Busca := Trim(Req.Query.Items['busca']);
+    FiltroEstoque := '';
+    if Req.Query.ContainsKey('filtro_estoque') then
+      FiltroEstoque := LowerCase(Trim(Req.Query.Items['filtro_estoque']));
 
     if Limite > 0 then
       Query.Add(Format('SELECT FIRST %d SKIP %d PRO_CODIGO, PRO_NOME, GRU_G1, G1_NOME,', [Limite, Pular]))
@@ -94,41 +138,92 @@ begin
     Query.Add('(SELECT COALESCE(SUM(VE_QUANTIDADE), 0) FROM VEN_EST WHERE VE_PRO = PRO_CODIGO) QTD_VENDIDA');
     if Busca <> '' then
     begin
-      Query.Add(', (SELECT FIRST 1 G.GRA_CODIGO FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_CODIGO_MATCH');
-      Query.Add(', (SELECT FIRST 1 G.GRA_CODBARRA FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_CODBARRA_MATCH');
-      Query.Add(', (SELECT FIRST 1 T.TAM_SIGLA FROM GRADES G LEFT JOIN TAMANHOS T ON T.TAM_CODIGO = G.GRA_TAM WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_TAM_SIGLA_MATCH');
-      Query.Add(', (SELECT FIRST 1 G.GRA_VALOR FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = ' + QuotedStr(Busca) + ') GRA_VALOR_MATCH');
+      Query.Add(', (SELECT FIRST 1 G.GRA_CODIGO FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = :BUSCA_EXATA_1) GRA_CODIGO_MATCH');
+      Query.Add(', (SELECT FIRST 1 G.GRA_CODBARRA FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = :BUSCA_EXATA_2) GRA_CODBARRA_MATCH');
+      Query.Add(', (SELECT FIRST 1 T.TAM_SIGLA FROM GRADES G LEFT JOIN TAMANHOS T ON T.TAM_CODIGO = G.GRA_TAM WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = :BUSCA_EXATA_3) GRA_TAM_SIGLA_MATCH');
+      Query.Add(', (SELECT FIRST 1 G.GRA_VALOR FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA = :BUSCA_EXATA_4) GRA_VALOR_MATCH');
+      ParamNomes.Add('BUSCA_EXATA_1'); ParamValores.Add(Busca);
+      ParamNomes.Add('BUSCA_EXATA_2'); ParamValores.Add(Busca);
+      ParamNomes.Add('BUSCA_EXATA_3'); ParamValores.Add(Busca);
+      ParamNomes.Add('BUSCA_EXATA_4'); ParamValores.Add(Busca);
     end;
     Query.Add('FROM PRODUTOS LEFT JOIN GRUPOS ON PRO_GRU = GRU_CODIGO LEFT JOIN GRUPO_1 ON G1_CODIGO = GRU_G1');
     
-    WhereClause := '';
+    CodExato := StrToIntDef(Busca, 0);
     if Busca <> '' then
     begin
-      if StrToIntDef(Busca, 0) > 0 then
-        WhereClause := ' WHERE (PRO_CODIGO = ' + Busca + 
-                       ' OR UPPER(PRO_NOME) LIKE ' + QuotedStr('%' + UpperCase(Busca) + '%') + 
-                       ' OR PRO_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + 
-                       ' OR EXISTS (SELECT 1 FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + '))'
-      else
-        WhereClause := ' WHERE (UPPER(PRO_NOME) LIKE ' + QuotedStr('%' + UpperCase(Busca) + '%') + 
-                       ' OR PRO_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + 
-                       ' OR EXISTS (SELECT 1 FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND G.GRA_CODBARRA LIKE ' + QuotedStr('%' + Busca + '%') + '))';
+      CampoTextoSQL := SqlCampoSemAcento('CAST(COALESCE(PRO_NOME, '''') || '' '' || COALESCE(PRO_REFERENCIA, '''') || '' '' || COALESCE(PRO_MARCA, '''') || '' '' || COALESCE(G1_NOME, '''') AS VARCHAR(350))');
+      Tokens := Busca.Split([' ']);
+      TokenIdx := 0;
+      for i := Low(Tokens) to High(Tokens) do
+      begin
+        Token := Trim(Tokens[i]);
+        if Token = '' then Continue;
+
+        TermoLimpo := RemoverAcentosUpper(Token);
+        LikeTermo := '%' + TermoLimpo + '%';
+        LikeBruto := '%' + UpperCase(Token) + '%';
+        Pfx := 'T' + IntToStr(TokenIdx);
+
+        Condicoes.Add(
+          '(' +
+            CampoTextoSQL + ' LIKE :' + Pfx + '_TXT OR ' +
+            'UPPER(COALESCE(PRO_CODBARRA, '''')) LIKE :' + Pfx + '_BAR OR ' +
+            'CAST(PRO_CODIGO AS VARCHAR(20)) LIKE :' + Pfx + '_COD OR ' +
+            'EXISTS (SELECT 1 FROM GRADES G WHERE G.GRA_PRO = PRO_CODIGO AND UPPER(COALESCE(G.GRA_CODBARRA, '''')) LIKE :' + Pfx + '_GRA)' +
+          ')'
+        );
+
+        ParamNomes.Add(Pfx + '_TXT'); ParamValores.Add(LikeTermo);
+        ParamNomes.Add(Pfx + '_BAR'); ParamValores.Add(LikeBruto);
+        ParamNomes.Add(Pfx + '_COD'); ParamValores.Add(LikeBruto);
+        ParamNomes.Add(Pfx + '_GRA'); ParamValores.Add(LikeBruto);
+        Inc(TokenIdx);
+      end;
     end;
     
     if Req.Query.ContainsKey('categoria') then
     begin
-      Categoria := Req.Query.Items['categoria'].ToInteger();
+      Categoria := StrToIntDef(Req.Query.Items['categoria'], 0);
       if Categoria > 0 then
       begin
-        if WhereClause = '' then
-          WhereClause := ' WHERE PRO_GRU = ' + Categoria.ToString
-        else
-          WhereClause := WhereClause + ' AND PRO_GRU = ' + Categoria.ToString;
+        Condicoes.Add('PRO_GRU = :CATEGORIA');
+        ParamNomes.Add('CATEGORIA'); ParamValores.Add(IntToStr(Categoria));
+      end;
+    end
+    else if Req.Query.ContainsKey('grupo') then
+    begin
+      Grupo := StrToIntDef(Req.Query.Items['grupo'], 0);
+      if Grupo > 0 then
+      begin
+        Condicoes.Add('PRO_GRU = :GRUPO');
+        ParamNomes.Add('GRUPO'); ParamValores.Add(IntToStr(Grupo));
       end;
     end;
 
+    if FiltroEstoque = 'sem_estoque' then
+      Condicoes.Add('COALESCE(PRO_QUANTIDADE, 0) <= 0')
+    else if FiltroEstoque = 'quase_acabando' then
+      Condicoes.Add('COALESCE(PRO_QUANTIDADE, 0) > 0 AND COALESCE(PRO_QUANTIDADE, 0) <= CASE WHEN COALESCE(PRO_QUANTIDADEM, 0) > 0 THEN PRO_QUANTIDADEM ELSE 5 END');
+
+    WhereClause := '';
+    if Condicoes.Count > 0 then
+      WhereClause := ' WHERE ' + String.Join(' AND ', Condicoes.ToStringArray);
+
     Query.Add(WhereClause);
-    Query.Add('ORDER BY PRO_NOME');
+    if CodExato > 0 then
+      Query.Add(Format('ORDER BY CASE WHEN PRO_CODIGO = %d THEN 0 ELSE 1 END, PRO_NOME', [CodExato]))
+    else
+      Query.Add('ORDER BY PRO_NOME');
+
+    for i := 0 to ParamNomes.Count - 1 do
+    begin
+      if (ParamNomes[i] = 'CATEGORIA') or (ParamNomes[i] = 'GRUPO') then
+        Query.AddParam(ParamNomes[i], StrToIntDef(ParamValores[i], 0))
+      else
+        Query.AddParam(ParamNomes[i], ParamValores[i]);
+    end;
+
     Query.Open;
 
     if not Query.DataSet.IsEmpty then
@@ -146,6 +241,7 @@ begin
           oJson.AddPair('grupo', TJSONNumber.Create(Query.DataSet.FieldByName('GRU_G1').AsInteger));
           oJson.AddPair('g1_nome', Query.DataSet.FieldByName('G1_NOME').AsString);
           oJson.AddPair('qtd_vendida', TJSONNumber.Create(Query.DataSet.FieldByName('QTD_VENDIDA').AsFloat));
+          if oJson.GetValue('quantidadem') = nil then oJson.AddPair('quantidadem', TJSONNumber.Create(Produto.Quantidadem));
           if oJson.GetValue('pro_cfop') = nil then oJson.AddPair('pro_cfop', Produto.Cfop);
           if oJson.GetValue('PRO_COD_FISCAL') = nil then oJson.AddPair('PRO_COD_FISCAL', TJSONNumber.Create(Produto.Pro_cod_fiscal));
           if oJson.GetValue('PRO_FISCAL_GERAR') = nil then oJson.AddPair('PRO_FISCAL_GERAR', Produto.Pro_fiscal_gerar);
@@ -171,7 +267,9 @@ begin
     else
       Res.Send<TJSONArray>(aJson);
   finally
-    Filtros.Free;
+    Condicoes.Free;
+    ParamNomes.Free;
+    ParamValores.Free;
   end;
 end;
 

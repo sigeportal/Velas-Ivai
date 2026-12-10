@@ -26,6 +26,7 @@ class Itens {
   double? valorOriginalVista;
   double? valorOriginalPrazo;
   double? desconto; // Desconto individual do item (R$)
+  String? embalagem;
 
   Itens(
       {this.id,
@@ -48,7 +49,8 @@ class Itens {
       this.valorOriginalDinheiro,
       this.valorOriginalVista,
       this.valorOriginalPrazo,
-      this.desconto = 0.0}) {
+      this.desconto = 0.0,
+      this.embalagem}) {
     if (this.complementos == null) {
       this.complementos = <Complementos>[];
     }
@@ -131,6 +133,7 @@ class Itens {
       valorOriginalVista: parseDoubleSafe(json['valorOriginalVista'] ?? json['cpValor']),
       valorOriginalPrazo: parseDoubleSafe(json['valorOriginalPrazo'] ?? json['cpValor']),
       desconto: parseDoubleSafe(json['desconto'] ?? json['pro_desconto'] ?? json['val_desconto'] ?? json['descontoItem'] ?? 0.0),
+      embalagem: (json['embalagem'] ?? json['pro_embalagem'] ?? 'UN').toString(),
     );
   }
 
@@ -160,6 +163,7 @@ class Itens {
       "valorOriginalDinheiro": valorOriginalDinheiro ?? valor ?? 0.0,
       "valorOriginalVista": valorOriginalVista ?? valor ?? 0.0,
       "valorOriginalPrazo": valorOriginalPrazo ?? valor ?? 0.0,
+      "embalagem": embalagem ?? 'UN',
     };
   }
 }

@@ -44,7 +44,11 @@ class ProdutosService {
   // ==========================================
 
   Future<List<Produtos>> fetchProdutos(
-      {int? grupo, int page = 1, int limit = 10, String? busca}) async {
+      {int? grupo,
+      int page = 1,
+      int limit = 10,
+      String? busca,
+      String? filtroEstoque}) async {
     try {
       final dio = await _buildDio();
 
@@ -60,6 +64,12 @@ class ProdutosService {
 
       if (grupo != null && grupo > 0) {
         queryParams['grupo'] = grupo;
+      }
+
+      if (filtroEstoque != null &&
+          filtroEstoque.trim().isNotEmpty &&
+          filtroEstoque != 'todos') {
+        queryParams['filtro_estoque'] = filtroEstoque.trim();
       }
 
       final response =

@@ -1,9 +1,13 @@
 # Ignora tudo por padrao na raiz deste repo
 *
 
-# Permite o proprio arquivo de configuracao do git
+# Permite o proprio arquivo de configuracao do git e CI/CD Firebase
 !.gitignore
 !README.md
+!firebase.json
+!.firebaserc
+!.github/
+!.github/**
 
 # Permite apenas os modulos do projeto
 !backend/

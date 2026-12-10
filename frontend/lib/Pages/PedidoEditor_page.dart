@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -6,12 +8,14 @@ import 'package:pdv_portal/Constants.dart';
 import 'package:pdv_portal/Controller/Config.Controller.dart';
 import 'package:pdv_portal/Controller/usuario_controller.dart';
 import 'package:pdv_portal/Services/OfflineSyncService.dart';
+import 'package:pdv_portal/Services/ProdutosService.dart';
 import 'package:pdv_portal/Components/ItemDescontoDialog.dart';
 import 'package:pdv_portal/Pages/ReimpressaoCupom_page.dart';
 import 'package:pdv_portal/Models/itens_model.dart';
 import 'package:pdv_portal/Pages/Payment_mode_page.dart';
 import 'package:pdv_portal/Models/cliente_model.dart';
 import 'package:pdv_portal/Services/VendaService.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 class PedidoEditorPage extends StatefulWidget {
   final Map<String, dynamic>? pedidoEdicao;
@@ -93,9 +97,23 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
           if (detalhe.containsKey('itens') && (detalhe['itens'] as List).isNotEmpty) {
             rawItens = detalhe['itens'] as List;
             p['itens'] = rawItens;
-            // Salva no cache local para edições futuras offline
-            _syncService.salvarPedidoLocal(p);
           }
+          if (_observacaoController.text.trim().isEmpty &&
+              (detalhe['observacao'] ?? '').toString().trim().isNotEmpty) {
+            _observacaoController.text = detalhe['observacao'].toString();
+            p['observacao'] = _observacaoController.text;
+          }
+          if (_prazoEntregaController.text.trim().isEmpty &&
+              (detalhe['prazo_entrega'] ?? '').toString().trim().isNotEmpty) {
+            _prazoEntregaController.text = detalhe['prazo_entrega'].toString();
+            p['prazo_entrega'] = _prazoEntregaController.text;
+          }
+          if ((detalhe['forma_pagamento'] ?? '').toString().trim().isNotEmpty &&
+              (p['forma_pagamento'] ?? '').toString().trim().isEmpty) {
+            _formaPagamento = detalhe['forma_pagamento'].toString();
+            p['forma_pagamento'] = _formaPagamento;
+          }
+          _syncService.salvarPedidoLocal(p);
         } catch (e) {
           debugPrint('Erro ao carregar itens da venda remota: $e');
         }
@@ -302,85 +320,274 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
   }
 
   // ==========================================
-  // BUSCAR E ADICIONAR PRODUTOS (COM MODAL DE DESCONTO)
+  // BUSCAR E ADICIONAR PRODUTOS (COM BUSCA ONLINE/OFFLINE, PAGINAÇÃO E MODAL DE DESCONTO)
   // ==========================================
   Future<void> _abrirCatalogoProdutos() async {
-    String filtro = _buscaItemController.text.trim();
+    final filtroInicial = _buscaItemController.text.trim();
+    final produtosService = ProdutosService();
+    final searchCtrl = TextEditingController(text: filtroInicial);
+    final scrollCtrl = ScrollController();
+    Timer? debounce;
+
+    const int pageSize = 30;
+    List<Map<String, dynamic>> listaAtual = [];
+    int currentPage = 1;
+    bool isLoading = true;
+    bool isLoadingMore = false;
+    bool hasMore = true;
+    int searchToken = 0;
+    bool initialized = false;
+
+    List<Map<String, dynamic>> filtrarLocal(String q) {
+      return _catalogoProdutos.where((p) {
+        return matchBuscaMultiTermo(q, [
+          (p['nome'] ?? '').toString(),
+          (p['codigo'] ?? '').toString(),
+          (p['codbarra'] ?? '').toString(),
+          (p['referencia'] ?? '').toString(),
+          (p['marca'] ?? '').toString(),
+          (p['g1_nome'] ?? '').toString(),
+        ]);
+      }).toList();
+    }
+
+    Map<String, dynamic> produtoToMap(dynamic p) {
+      return {
+        'codigo': p.codigo,
+        'nome': p.nome,
+        'codbarra': p.codbarra,
+        'valor': p.valor,
+        'valorc': p.valorc,
+        'valor_dinheiro': p.valor_dinheiro > 0 ? p.valor_dinheiro : p.valor,
+        'valorv_prazo': p.valorv_prazo > 0 ? p.valorv_prazo : p.valor,
+        'embalagem': p.embalagem.isNotEmpty ? p.embalagem : 'UN',
+        'categoria': p.categoria,
+        'grupo': p.grupo,
+        'g1_nome': p.g1_nome,
+        'quantidade': p.quantidade,
+        'estado': p.estado,
+        'referencia': p.referencia,
+        'marca': p.marca,
+      };
+    }
+
+    Future<void> carregarCatalogo(
+      StateSetter setDialogState, {
+      bool isLoadMore = false,
+      required bool Function() isDialogMounted,
+    }) async {
+      final termo = searchCtrl.text.trim();
+
+      if (!_syncService.isOnline.value) {
+        if (!isDialogMounted()) return;
+        setDialogState(() {
+          listaAtual = filtrarLocal(termo);
+          isLoading = false;
+          isLoadingMore = false;
+          hasMore = false;
+        });
+        return;
+      }
+
+      if (isLoadMore) {
+        if (isLoading || isLoadingMore || !hasMore) return;
+        setDialogState(() => isLoadingMore = true);
+        currentPage++;
+      } else {
+        searchToken++;
+        currentPage = 1;
+        hasMore = true;
+        setDialogState(() {
+          isLoading = true;
+          isLoadingMore = false;
+        });
+      }
+
+      final token = searchToken;
+      try {
+        final prods = await produtosService.fetchProdutos(
+          busca: termo.isNotEmpty ? termo : null,
+          page: currentPage,
+          limit: pageSize,
+        );
+        final mapped = prods.map(produtoToMap).toList();
+        if (!isDialogMounted() || token != searchToken) return;
+        setDialogState(() {
+          if (isLoadMore) {
+            final existentes = listaAtual.map((e) => e['codigo']).toSet();
+            for (final item in mapped) {
+              if (!existentes.contains(item['codigo'])) {
+                listaAtual.add(item);
+              }
+            }
+          } else {
+            listaAtual = mapped;
+          }
+          hasMore = mapped.length >= pageSize;
+          isLoading = false;
+          isLoadingMore = false;
+        });
+      } catch (_) {
+        if (!isDialogMounted() || token != searchToken) return;
+        if (isLoadMore && currentPage > 1) currentPage--;
+        setDialogState(() {
+          if (!isLoadMore) {
+            listaAtual = filtrarLocal(termo);
+          }
+          hasMore = false;
+          isLoading = false;
+          isLoadingMore = false;
+        });
+      }
+    }
 
     final itemSelecionado = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) {
+        bool dialogActive = true;
         return StatefulBuilder(
           builder: (context, setDialogState) {
-            final lista = _catalogoProdutos.where((p) {
-              final nome = (p['nome'] ?? '').toString().toLowerCase();
-              final cod = (p['codigo'] ?? '').toString();
-              final ean = (p['codbarra'] ?? '').toString();
-              final ref = (p['referencia'] ?? '').toString().toLowerCase();
-              final q = filtro.toLowerCase();
-              return nome.contains(q) || cod.contains(q) || ean.contains(q) || ref.contains(q);
-            }).toList();
+            if (!initialized) {
+              initialized = true;
+              scrollCtrl.addListener(() {
+                if (scrollCtrl.hasClients &&
+                    scrollCtrl.position.pixels >=
+                        scrollCtrl.position.maxScrollExtent - 200) {
+                  carregarCatalogo(
+                    setDialogState,
+                    isLoadMore: true,
+                    isDialogMounted: () => dialogActive && ctx.mounted,
+                  );
+                }
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                carregarCatalogo(
+                  setDialogState,
+                  isDialogMounted: () => dialogActive && ctx.mounted,
+                );
+              });
+            }
 
             return AlertDialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               title: const Text('Catálogo de Produtos', style: TextStyle(fontWeight: FontWeight.bold)),
               content: SizedBox(
-                width: 550,
-                height: 450,
+                width: 560,
+                height: 460,
                 child: Column(
                   children: [
                     TextField(
+                      controller: searchCtrl,
                       autofocus: true,
                       decoration: InputDecoration(
                         prefixIcon: const Icon(Icons.search),
-                        hintText: 'Buscar por nome, código ou referência...',
+                        hintText: 'Buscar por palavras-chave, código, barras ou referência...',
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                         isDense: true,
+                        suffixIcon: searchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.close, size: 18),
+                                onPressed: () {
+                                  searchCtrl.clear();
+                                  debounce?.cancel();
+                                  carregarCatalogo(
+                                    setDialogState,
+                                    isDialogMounted: () => dialogActive && ctx.mounted,
+                                  );
+                                },
+                              )
+                            : null,
                       ),
-                      onChanged: (v) => setDialogState(() => filtro = v),
+                      onChanged: (_) {
+                        setDialogState(() {});
+                        debounce?.cancel();
+                        debounce = Timer(const Duration(milliseconds: 400), () {
+                          carregarCatalogo(
+                            setDialogState,
+                            isDialogMounted: () => dialogActive && ctx.mounted,
+                          );
+                        });
+                      },
+                      onSubmitted: (_) {
+                        debounce?.cancel();
+                        carregarCatalogo(
+                          setDialogState,
+                          isDialogMounted: () => dialogActive && ctx.mounted,
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
                     Expanded(
-                      child: lista.isEmpty
-                          ? const Center(child: Text('Nenhum produto encontrado no catálogo.'))
-                          : ListView.separated(
-                              itemCount: lista.length,
-                              separatorBuilder: (_, __) => const Divider(height: 1),
-                              itemBuilder: (context, index) {
-                                final p = lista[index];
-                                final nome = p['nome'] ?? '';
-                                final cod = p['codigo'] ?? 0;
-                                final embalagem = p['embalagem'] ?? 'UN';
-                                final val = double.tryParse((p['valor'] ?? p['valorv'] ?? 0.0).toString()) ?? 0.0;
-                                final est = double.tryParse((p['quantidade'] ?? 0.0).toString()) ?? 0.0;
+                      child: isLoading
+                          ? const Center(child: CircularProgressIndicator())
+                          : listaAtual.isEmpty
+                              ? const Center(child: Text('Nenhum produto encontrado no catálogo.'))
+                              : Scrollbar(
+                                  controller: scrollCtrl,
+                                  thumbVisibility: true,
+                                  child: ListView.separated(
+                                    controller: scrollCtrl,
+                                    itemCount: listaAtual.length + (hasMore ? 1 : 0),
+                                    separatorBuilder: (_, __) => const Divider(height: 1),
+                                    itemBuilder: (context, index) {
+                                      if (index == listaAtual.length) {
+                                        return Padding(
+                                          padding: const EdgeInsets.symmetric(vertical: 12),
+                                          child: Center(
+                                            child: isLoadingMore
+                                                ? const CircularProgressIndicator()
+                                                : TextButton(
+                                                    onPressed: () => carregarCatalogo(
+                                                      setDialogState,
+                                                      isLoadMore: true,
+                                                      isDialogMounted: () => dialogActive && ctx.mounted,
+                                                    ),
+                                                    child: const Text('Carregar mais produtos'),
+                                                  ),
+                                          ),
+                                        );
+                                      }
 
-                                return ListTile(
-                                  dense: true,
-                                  title: Text(
-                                    '$nome - ($cod) $embalagem',
-                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                      final p = listaAtual[index];
+                                      final nome = p['nome'] ?? '';
+                                      final cod = p['codigo'] ?? 0;
+                                      final embalagem = p['embalagem'] ?? 'UN';
+                                      final ref = (p['referencia'] ?? '').toString().trim();
+                                      final val = double.tryParse((p['valor'] ?? p['valorv'] ?? 0.0).toString()) ?? 0.0;
+                                      final est = double.tryParse((p['quantidade'] ?? 0.0).toString()) ?? 0.0;
+
+                                      return ListTile(
+                                        dense: true,
+                                        title: Text(
+                                          '$nome - ($cod) $embalagem',
+                                          style: const TextStyle(fontWeight: FontWeight.bold),
+                                        ),
+                                        subtitle: Text(
+                                          'Estoque: ${formatarQuantidade(est)} $embalagem${ref.isNotEmpty ? " • Ref: $ref" : ""}',
+                                          style: TextStyle(color: est > 0 ? Colors.grey.shade700 : Colors.red),
+                                        ),
+                                        trailing: Text(
+                                          _money.format(val),
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                        ),
+                                        onTap: () {
+                                          dialogActive = false;
+                                          Navigator.pop(ctx, p);
+                                        },
+                                      );
+                                    },
                                   ),
-                                  subtitle: Text(
-                                    'Estoque: ${est.toStringAsFixed(est % 1 == 0 ? 0 : 2)} un',
-                                    style: TextStyle(color: est > 0 ? Colors.grey.shade700 : Colors.red),
-                                  ),
-                                  trailing: Text(
-                                    _money.format(val),
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                  ),
-                                  onTap: () async {
-                                    Navigator.pop(ctx, p);
-                                  },
-                                );
-                              },
-                            ),
+                                ),
                     ),
                   ],
                 ),
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(ctx, null),
+                  onPressed: () {
+                    dialogActive = false;
+                    Navigator.pop(ctx, null);
+                  },
                   child: const Text('Fechar'),
                 ),
               ],
@@ -389,6 +596,10 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
         );
       },
     );
+
+    debounce?.cancel();
+    searchCtrl.dispose();
+    scrollCtrl.dispose();
 
     if (itemSelecionado != null) {
       final itemConfigurado = await ItemDescontoDialog.exibir(
@@ -504,6 +715,7 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
           return Itens(
             produto: it['produto'] ?? it['codigo'] ?? 0,
             nome: it['nome'] ?? '',
+            embalagem: (it['embalagem'] ?? 'UN').toString(),
             quantidade: qtd,
             valor: val,
             desconto: (it['desconto'] as num?)?.toDouble() ?? 0.0,
@@ -519,6 +731,8 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
               vendaSalvaCodigo: idVendaRemota > 0 ? idVendaRemota : null,
               itens: itensParaFaturamento,
               condicaoPagamentoInicial: _formaPagamento,
+              observacao: _observacaoController.text.trim(),
+              prazoEntrega: _prazoEntregaController.text.trim(),
             ),
           ),
         );
@@ -551,6 +765,7 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
         return Itens(
           produto: it['produto'] ?? it['codigo'] ?? 0,
           nome: it['nome'] ?? '',
+          embalagem: (it['embalagem'] ?? 'UN').toString(),
           quantidade: qtd,
           valor: val,
           desconto: (it['desconto'] as num?)?.toDouble() ?? 0.0,
@@ -558,6 +773,13 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
       }).toList();
 
       final numeroComprovante = int.tryParse('${pedidoPayload['id_banco'] ?? pedidoPayload['id_local']}') ?? 1;
+      final obsTexto = _observacaoController.text.trim();
+      final prazoTexto = _prazoEntregaController.text.trim();
+      final pagamentosImpressao = _formaPagamento.trim().isNotEmpty
+          ? [
+              {'tipo': _formaPagamento.trim(), 'valor': _totalGeral}
+            ]
+          : null;
 
       await Navigator.push(
         context,
@@ -568,6 +790,9 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
             totalValue: _totalGeral,
             nomeCliente: _clienteSelecionado['nome'],
             cpfCliente: _clienteSelecionado['cnpj_cpf'],
+            pagamentos: pagamentosImpressao,
+            observacao: obsTexto.isNotEmpty ? obsTexto : null,
+            prazoEntrega: prazoTexto.isNotEmpty ? prazoTexto : null,
             isOrcamento: isOrcamento,
           ),
         ),
@@ -1106,7 +1331,7 @@ class _PedidoEditorPageState extends State<PedidoEditorPage> {
                                       Row(
                                         children: [
                                           Text(
-                                            '${qtd.toStringAsFixed(qtd % 1 == 0 ? 0 : 2)}x ${_money.format(val)}',
+                                            '${formatarQuantidade(qtd)}x ${_money.format(val)}',
                                             style: TextStyle(color: Colors.grey.shade700, fontSize: 12, fontWeight: FontWeight.w600),
                                           ),
                                           if (desc > 0) ...[

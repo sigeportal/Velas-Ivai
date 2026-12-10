@@ -42,6 +42,8 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
     return value != null ? Color(value) : Constants.primaryColor;
   }
 
+  static const int _pageSize = 30;
+
   @override
   void initState() {
     super.initState();
@@ -50,8 +52,7 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
     _scrollController.addListener(() {
       if (_scrollController.position.pixels >=
           _scrollController.position.maxScrollExtent - 200) {
-        // Infinite scroll desativado se estivermos a mostrar um resultado de pesquisa específico
-        if (!_isLoadingMore && _hasMore && _buscaController.text.isEmpty) {
+        if (!_isLoading && !_isLoadingMore && _hasMore) {
           _carregarProdutos(isLoadMore: true);
         }
       }
@@ -67,90 +68,42 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
     super.dispose();
   }
 
-  // BUSCA PROFUNDA: Vai paginando na API em background até achar o produto
-  Future<void> _realizarBuscaProfunda(String termo) async {
-    _searchToken++;
-    final currentToken = _searchToken;
-
-    setState(() {
-      _isLoading = true;
-      _produtos = [];
-      _hasMore = false; // Desativa o infinite scroll nativo durante a pesquisa
-    });
-
-    final termoUpper = termo.toUpperCase();
-    int page = 1;
-    List<Produtos> resultados = [];
-
-    try {
-      final response = await produtoService.fetchProdutos(
-          page: page, limit: 10, busca: termoUpper);
-      resultados.addAll(response);
-      // while (true) {
-      //   if (currentToken != _searchToken || !mounted)
-      //     return; // Nova busca iniciada, cancela a atual
-
-      //   final lote = await produtoService.fetchProdutos(page: page, limit: 10);
-
-      //   if (lote.isEmpty) break; // Fim do banco de dados
-
-      //   // Filtragem local dos resultados da página
-      //   final filtrados = lote.where((p) {
-      //     return p.nome.toUpperCase().contains(termoUpper) ||
-      //         p.codbarra.toUpperCase() == termoUpper ||
-      //         p.codigo.toString() == termoUpper;
-      //   }).toList();
-
-      //   if (filtrados.isNotEmpty) {
-      //     resultados.addAll(filtrados);
-      //     break; // ACHOU! Para de procurar nas próximas páginas
-      //   }
-
-      //   if (lote.length < 10) break; // Chegou à última página da API
-
-      //   page++; // Vai para a próxima página e repete o ciclo
-      // }
-
-      if (currentToken == _searchToken && mounted) {
-        setState(() {
-          _produtos = resultados;
-          _isLoading = false;
-        });
-      }
-    } catch (error) {
-      if (currentToken == _searchToken && mounted) {
-        setState(() => _isLoading = false);
-        _mostrarErroConexao();
-      }
-    }
-  }
-
-  // CARREGAMENTO NORMAL (Página Inicial e Infinite Scroll)
+  // CARREGAMENTO E BUSCA PAGINADA (Página Inicial, Pesquisa e Infinite Scroll)
   Future<void> _carregarProdutos({bool isLoadMore = false}) async {
-    if (!isLoadMore) {
+    if (isLoadMore) {
+      if (_isLoading || _isLoadingMore || !_hasMore) return;
+      if (mounted) setState(() => _isLoadingMore = true);
+      _currentPage++;
+    } else {
+      _searchToken++;
       _currentPage = 1;
       _hasMore = true;
       if (mounted) setState(() => _isLoading = true);
-    } else {
-      if (_isLoadingMore || !_hasMore) return;
-      if (mounted) setState(() => _isLoadingMore = true);
-      _currentPage++;
     }
+
+    final currentToken = _searchToken;
+    final termo = _buscaController.text.trim();
 
     try {
       final novos = await produtoService.fetchProdutos(
         page: _currentPage,
-        limit: 10,
+        limit: _pageSize,
+        busca: termo.isNotEmpty ? termo : null,
       );
 
-      if (mounted) {
+      if (currentToken == _searchToken && mounted) {
         setState(() {
           if (isLoadMore) {
-            _produtos.addAll(novos);
+            final existentes = _produtos.map((e) => e.codigo).toSet();
+            for (final prod in novos) {
+              if (!existentes.contains(prod.codigo)) {
+                _produtos.add(prod);
+              }
+            }
           } else {
             _produtos = novos;
           }
-          _hasMore = novos.length >= 10;
+          _hasMore = novos.length >= _pageSize;
           _isLoading = false;
           _isLoadingMore = false;
         });
@@ -160,7 +113,8 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
         }
       }
     } catch (error) {
-      if (mounted) {
+      if (currentToken == _searchToken && mounted) {
+        if (isLoadMore && _currentPage > 1) _currentPage--;
         setState(() {
           if (!isLoadMore) _produtos = [];
           _isLoading = false;
@@ -192,24 +146,14 @@ class _ConsultaProdutosPageState extends State<ConsultaProdutosPage> {
 
   void _onBuscaChanged(String texto) {
     _buscaDebounce?.cancel();
-    _buscaDebounce = Timer(const Duration(milliseconds: 600), () {
-      final termo = _buscaController.text.trim();
-      if (termo.isNotEmpty) {
-        _realizarBuscaProfunda(termo);
-      } else {
-        _carregarProdutos(isLoadMore: false);
-      }
+    _buscaDebounce = Timer(const Duration(milliseconds: 500), () {
+      _carregarProdutos(isLoadMore: false);
     });
   }
 
   void _onScannerSubmit(String texto) {
     _buscaDebounce?.cancel();
-    final termo = texto.trim();
-    if (termo.isNotEmpty) {
-      _realizarBuscaProfunda(termo);
-    } else {
-      _carregarProdutos(isLoadMore: false);
-    }
+    _carregarProdutos(isLoadMore: false);
   }
 
   void _limparBusca() {

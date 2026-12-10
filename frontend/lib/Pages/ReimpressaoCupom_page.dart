@@ -17,6 +17,8 @@ class ReimpressaoCupomPage extends StatefulWidget {
   final String? cpfCliente;
   final String? nomeCliente;
   final List<Map<String, dynamic>>? pagamentos;
+  final String? observacao;
+  final String? prazoEntrega;
   final bool isOrcamento;
 
   const ReimpressaoCupomPage({
@@ -27,6 +29,8 @@ class ReimpressaoCupomPage extends StatefulWidget {
     this.cpfCliente,
     this.nomeCliente,
     this.pagamentos,
+    this.observacao,
+    this.prazoEntrega,
     this.isOrcamento = false,
   }) : super(key: key);
 
@@ -43,6 +47,7 @@ class _ReimpressaoCupomPageState extends State<ReimpressaoCupomPage> {
   final NumberFormat _money = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
 
   bool get _isVendaAPrazo {
+    if (widget.isOrcamento) return false;
     if (widget.pagamentos != null) {
       return widget.pagamentos!.any((p) {
         final tp = p['tp'];
@@ -89,6 +94,8 @@ class _ReimpressaoCupomPageState extends State<ReimpressaoCupomPage> {
         nomeCliente: widget.nomeCliente,
         pagamentos: widget.pagamentos,
         empresa: _empresa,
+        observacao: widget.observacao,
+        prazoEntrega: widget.prazoEntrega,
         isVendaAPrazo: _isVendaAPrazo,
         isOrcamento: widget.isOrcamento,
       );
@@ -154,6 +161,8 @@ class _ReimpressaoCupomPageState extends State<ReimpressaoCupomPage> {
         cpfCliente: widget.cpfCliente,
         nomeCliente: widget.nomeCliente,
         pagamentos: widget.pagamentos,
+        observacao: widget.observacao,
+        prazoEntrega: widget.prazoEntrega,
         isOrcamento: widget.isOrcamento,
       );
 
@@ -476,6 +485,70 @@ class _ReimpressaoCupomPageState extends State<ReimpressaoCupomPage> {
                                   ),
                                 );
                               }),
+                            ],
+
+                            // Prazo de Entrega e Observação do Pedido
+                            if ((widget.prazoEntrega != null && widget.prazoEntrega!.trim().isNotEmpty) ||
+                                (widget.observacao != null && widget.observacao!.trim().isNotEmpty)) ...[
+                              const Divider(height: 20),
+                              if (widget.prazoEntrega != null && widget.prazoEntrega!.trim().isNotEmpty) ...[
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      "Prazo de Entrega:",
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.grey.shade700,
+                                      ),
+                                    ),
+                                    Flexible(
+                                      child: Text(
+                                        widget.prazoEntrega!.trim(),
+                                        textAlign: TextAlign.right,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.black87,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              if (widget.observacao != null && widget.observacao!.trim().isNotEmpty)
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey.shade50,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.grey.shade300),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        "Observação:",
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.grey.shade700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        widget.observacao!.trim(),
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: Colors.black87,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                             ],
 
                             // Aviso de Venda a Prazo

@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'PrinterServicePDF.dart';
 import 'package:pdv_portal/Services/ZebraPrinterService.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 class PrinterService {
   static const int _printerPort = 9100;
@@ -284,6 +285,8 @@ class PrinterService {
     List<Map<String, dynamic>>? pagamentos,
     double? troco,
     double? desconto,
+    String? observacao,
+    String? prazoEntrega,
     bool isOrcamento = false,
   }) async {
     final prefs = await SharedPreferences.getInstance();
@@ -319,6 +322,8 @@ class PrinterService {
         pagamentos: pagamentos,
         empresa: dadosEmpresa,
         desconto: desconto,
+        observacao: observacao,
+        prazoEntrega: prazoEntrega,
         isOrcamento: isOrcamento,
       );
     }
@@ -338,6 +343,8 @@ class PrinterService {
         pagamentos: pagamentos,
         troco: troco,
         desconto: desconto,
+        observacao: observacao,
+        prazoEntrega: prazoEntrega,
         isOrcamento: isOrcamento,
       );
 
@@ -553,11 +560,14 @@ class PrinterService {
     String total, {
     int colunas = _colunas80mm,
   }) {
-    qtd = _semAcentos(qtd).padRight(4);
+    final qtdLimpa = _semAcentos(qtd);
+    final minPad = qtdLimpa.length >= 4 ? qtdLimpa.length + 1 : 4;
+    qtd = qtdLimpa.padRight(minPad);
     total = _semAcentos(total).padLeft(9);
     desc = _semAcentos(desc);
 
     int maxDesc = colunas - qtd.length - total.length;
+    if (maxDesc < 8) maxDesc = 8;
     List<String> linhas = [];
 
     if (desc.length <= maxDesc) {
@@ -567,10 +577,11 @@ class PrinterService {
       String parte1 = desc.substring(0, maxDesc);
       String parte2 = desc.substring(maxDesc);
       linhas.add('$qtd$parte1');
-      if (parte2.length > (colunas - 4 - total.length)) {
-        parte2 = parte2.substring(0, colunas - 4 - total.length);
+      final maxParte2 = colunas - minPad - total.length;
+      if (maxParte2 > 0 && parte2.length > maxParte2) {
+        parte2 = parte2.substring(0, maxParte2);
       }
-      String indent = '    ';
+      String indent = ' ' * minPad;
       int espacos2 = colunas - indent.length - parte2.length - total.length;
       if (espacos2 < 1) espacos2 = 1;
       linhas.add('$indent$parte2${' ' * espacos2}$total');
@@ -590,6 +601,8 @@ class PrinterService {
     List<Map<String, dynamic>>? pagamentos,
     double? troco,
     double? desconto,
+    String? observacao,
+    String? prazoEntrega,
     bool isOrcamento = false,
   }) async {
     final generator = Generator(PaperSize.mm80, profile);
@@ -639,11 +652,11 @@ class PrinterService {
         styles: const PosStyles(bold: true));
     bytes += generator.text(_linhaDivisoria(ch: '.'));
 
-    int contagemTotalDeItens = 0;
+    double contagemTotalDeItens = 0.0;
 
     for (var item in itens) {
       double qtd = item.quantidade ?? 1;
-      contagemTotalDeItens += qtd.toInt();
+      contagemTotalDeItens += qtd;
 
       double valorTotalItem = (item.valor ?? 0);
       if (item.complementos != null) {
@@ -654,13 +667,14 @@ class PrinterService {
         for (var op in item.opcoesNiveis!)
           valorTotalItem += (op.valorAdicional * op.quantidade);
       }
-      double totalLinha = valorTotalItem * qtd;
+      double totalLinha = (valorTotalItem * qtd) - (item.desconto ?? 0.0);
+      if (totalLinha < 0) totalLinha = 0.0;
 
       String nomeItem = _semAcentos(item.nome ?? '');
       String valorStr = _formatarMoedaManual(totalLinha).replaceAll('R\$ ', '');
 
       final linhasFormatadas =
-          _formatarItemLinha('${qtd.toInt()}x', nomeItem, valorStr);
+          _formatarItemLinha('${formatarQuantidade(qtd)}x', nomeItem, valorStr);
       for (var linha in linhasFormatadas) {
         bytes += generator.text(linha);
       }
@@ -677,7 +691,7 @@ class PrinterService {
 
     // Rodapé de Valores e Quantidades
     bytes += generator.text(
-        _duasColunas('QTD. TOTAL DE ITENS', '$contagemTotalDeItens'),
+        _duasColunas('QTD. TOTAL DE ITENS', formatarQuantidade(contagemTotalDeItens)),
         styles: const PosStyles(bold: true));
 
     if (desconto != null && desconto > 0) {
@@ -764,8 +778,22 @@ class PrinterService {
           styles: const PosStyles(align: PosAlign.center));
     }
 
+    if ((prazoEntrega != null && prazoEntrega.trim().isNotEmpty) ||
+        (observacao != null && observacao.trim().isNotEmpty)) {
+      bytes += generator.text(_linhaDivisoria(ch: '-'));
+      if (prazoEntrega != null && prazoEntrega.trim().isNotEmpty) {
+        bytes += generator.text(
+            'PRAZO ENTREGA: ${_semAcentos(prazoEntrega.trim())}',
+            styles: const PosStyles(bold: true));
+      }
+      if (observacao != null && observacao.trim().isNotEmpty) {
+        bytes += generator.text('OBS: ${_semAcentos(observacao.trim())}',
+            styles: const PosStyles(bold: true));
+      }
+    }
+
     // --- CAMPO DE ASSINATURA PARA VENDA A PRAZO ---
-    if (isVendaAPrazo) {
+    if (isVendaAPrazo && !isOrcamento) {
       bytes += generator.feed(1);
       bytes += generator.text(_linhaDivisoria(ch: '-'));
       bytes += generator.text('COMPROVANTE DE VENDA A PRAZO',
@@ -855,7 +883,7 @@ class PrinterService {
       double qtd = item.quantidade ?? 1;
       String nomeItem = _semAcentos(item.nome?.toUpperCase() ?? "");
 
-      bytes += generator.text('${qtd.toInt()}x $nomeItem',
+      bytes += generator.text('${formatarQuantidade(qtd)}x $nomeItem',
           styles: const PosStyles(
               height: PosTextSize.size2, width: PosTextSize.size1, bold: true));
 

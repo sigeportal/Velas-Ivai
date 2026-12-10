@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pdv_portal/Models/empresa_model.dart';
 import 'package:pdv_portal/Models/itens_model.dart';
 import 'package:pdv_portal/Services/DashboardService.dart';
+import 'package:pdv_portal/Utils/search_utils.dart';
 
 /// Função que recebe bytes e gera um PDF
 Future<void> printPdfFromBytes(List<int> bytes) async {
@@ -229,6 +230,8 @@ class PrinterServicePDF {
     Empresa? empresa,
     double? desconto,
     String? vendedorNome,
+    String? observacao,
+    String? prazoEntrega,
     bool isVendaAPrazo = false,
     bool isOrcamento = false,
   }) async {
@@ -517,14 +520,20 @@ class PrinterServicePDF {
                       pw.Padding(
                         padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                         child: pw.Text(
-                          qtd % 1 == 0 ? qtd.toInt().toString() : qtd.toStringAsFixed(3),
+                          formatarQuantidade(qtd),
                           style: const pw.TextStyle(fontSize: 8),
                           textAlign: pw.TextAlign.right,
                         ),
                       ),
                       pw.Padding(
                         padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                        child: pw.Text('UN', style: const pw.TextStyle(fontSize: 8), textAlign: pw.TextAlign.center),
+                        child: pw.Text(
+                          (it.embalagem != null && it.embalagem!.trim().isNotEmpty)
+                              ? it.embalagem!.trim().toUpperCase()
+                              : 'UN',
+                          style: const pw.TextStyle(fontSize: 8),
+                          textAlign: pw.TextAlign.center,
+                        ),
                       ),
                       pw.Padding(
                         padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -633,8 +642,56 @@ class PrinterServicePDF {
               ],
             ),
 
+            // OBSERVAÇÕES E PRAZO DE ENTREGA DO PEDIDO
+            if ((observacao != null && observacao.trim().isNotEmpty) ||
+                (prazoEntrega != null && prazoEntrega.trim().isNotEmpty)) ...[
+              pw.SizedBox(height: 12),
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(8),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey50,
+                  border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      'OBSERVAÇÕES DO PEDIDO',
+                      style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+                    ),
+                    pw.Divider(thickness: 0.5, color: PdfColors.grey300),
+                    if (prazoEntrega != null && prazoEntrega.trim().isNotEmpty) ...[
+                      pw.RichText(
+                        text: pw.TextSpan(
+                          children: [
+                            pw.TextSpan(
+                              text: 'Prazo de Entrega: ',
+                              style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
+                            ),
+                            pw.TextSpan(
+                              text: prazoEntrega.trim(),
+                              style: const pw.TextStyle(fontSize: 8.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (observacao != null && observacao.trim().isNotEmpty)
+                        pw.SizedBox(height: 3),
+                    ],
+                    if (observacao != null && observacao.trim().isNotEmpty)
+                      pw.Text(
+                        observacao.trim(),
+                        style: const pw.TextStyle(fontSize: 8.5),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+
             // CANHOTO / ASSINATURA EM VENDA A PRAZO
-            if (isVendaAPrazo) ...[
+            if (isVendaAPrazo && !isOrcamento) ...[
               pw.SizedBox(height: 20),
               pw.Container(
                 padding: const pw.EdgeInsets.all(8),
