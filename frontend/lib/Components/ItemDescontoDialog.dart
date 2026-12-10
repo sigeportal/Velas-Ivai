@@ -296,14 +296,21 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
                                   const SizedBox(height: 8),
                                   Row(
                                     children: [
-                                      IconButton(
-                                        style: IconButton.styleFrom(
-                                          backgroundColor: Colors.white,
-                                          elevation: 1,
-                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                      Material(
+                                        color: Colors.white,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(8),
+                                          side: BorderSide(color: Colors.grey.shade300),
                                         ),
-                                        icon: Icon(Icons.remove, color: widget.primaryColor, size: 20),
-                                        onPressed: () => _alterarQuantidade(-1),
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(8),
+                                          onTap: () => _alterarQuantidade(-1),
+                                          child: SizedBox(
+                                            width: 40,
+                                            height: 40,
+                                            child: Icon(Icons.remove, color: widget.primaryColor, size: 20),
+                                          ),
+                                        ),
                                       ),
                                       const SizedBox(width: 8),
                                       SizedBox(
@@ -336,14 +343,18 @@ class _ItemDescontoDialogState extends State<ItemDescontoDialog> {
                                         ),
                                       ),
                                       const SizedBox(width: 8),
-                                      IconButton(
-                                        style: IconButton.styleFrom(
-                                          backgroundColor: widget.primaryColor,
-                                          elevation: 1,
-                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                      Material(
+                                        color: widget.primaryColor,
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(8),
+                                          onTap: () => _alterarQuantidade(1),
+                                          child: const SizedBox(
+                                            width: 40,
+                                            height: 40,
+                                            child: Icon(Icons.add, color: Colors.white, size: 20),
+                                          ),
                                         ),
-                                        icon: const Icon(Icons.add, color: Colors.white, size: 20),
-                                        onPressed: () => _alterarQuantidade(1),
                                       ),
                                     ],
                                   ),
